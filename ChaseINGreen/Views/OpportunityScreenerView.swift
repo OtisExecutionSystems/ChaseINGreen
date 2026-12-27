@@ -90,13 +90,13 @@ struct OpportunityScreenerView: View {
                     }
                 }
             } else if loading {
-                ProgressView("Loading discovery")
+                ProgressView("Loading OES Scanner")
             } else {
-                ContentUnavailableView("Discovery unavailable", systemImage: "binoculars",
+                ContentUnavailableView("OES Scanner unavailable", systemImage: "binoculars",
                     description: Text(unavailableMessage))
             }
         }
-        .navigationTitle("Discover")
+        .navigationTitle("OES Scanner")
         .refreshable { await load() }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
@@ -110,9 +110,9 @@ struct OpportunityScreenerView: View {
     }
 
     private var unavailableMessage: String {
-        if endpointUnavailable { return "Discovery is not available on this server yet." }
-        if failed { return "Could not read discovery. Pull to retry." }
-        if availability == "disabled" { return "Discovery collection is currently disabled." }
+        if endpointUnavailable { return "OES Scanner is not available on this server yet." }
+        if failed { return "Could not read OES Scanner. Pull to retry." }
+        if availability == "disabled" { return "OES Scanner collection is currently disabled." }
         return "No completed generation is available yet. Pull to check again."
     }
 

@@ -30,14 +30,14 @@ struct OwnerRegistryView: View {
             } else if let registry {
                 if let account = selected, let feed = ross, account.id == feed.account_id,
                    account.connection_id == feed.connection_id {
-                    Section("Auto Trader · Scanner picks") {
+                    Section("OES Scanner · Account review") {
                         TimelineView(.periodic(from: .now, by: 1)) { clock in
                             RossCards(data: feed, label: account.broker + " · " +
                                 (registry.connection(for: account)?.ownership ?? "Unknown scope") +
                                 " •" + (account.suffix ?? "???"), now: clock.date)
                         }
                     }
-                } else if rossFailed { Text("Scanner unavailable · Portfolio retained") }
+                } else if rossFailed { Text("OES Scanner unavailable · Portfolio retained") }
                 ForEach(registry.krakenPairs, id: \.self) { pair in
                     capitalSection(pair)
                 }
@@ -60,6 +60,7 @@ struct OwnerRegistryView: View {
                             request(a)
                         } label: {
                             VStack(alignment: .leading) {
+                                if selected?.id == a.id { Label("Selected", systemImage: "checkmark.circle").foregroundStyle(AppTheme.gold) }
                                 Text("\(a.broker) •\(a.suffix ?? "???") · \(a.mode ?? "unknown")")
                                 Text(c == nil ? "Unverified binding" : "\(c?.ownership ?? "Unknown scope") · \(a.participation ?? "unknown")")
                                     .font(.caption)

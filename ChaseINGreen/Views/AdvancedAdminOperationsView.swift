@@ -3,6 +3,7 @@ import SwiftUI
 /// Internal observer, never an execution or broker-refresh control.
 struct AdvancedAdminOperationsView: View {
     let accessToken: String
+    var preferencesOnly = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var snapshot: AdminOperationsSnapshot?
     @State private var watch: [OperationsWatch] = []
@@ -10,6 +11,7 @@ struct AdvancedAdminOperationsView: View {
     @State private var cursor: String?
     @State private var busy = false
     @State private var dirty = false
+    @State private var saveStatus: String?
     @State private var error: String?
     @State private var selected: String?
     @State private var visible = false
@@ -22,10 +24,13 @@ struct AdvancedAdminOperationsView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 18) {
                 Text("OES • ADMIN OPERATIONS").font(.caption.bold()).foregroundStyle(AppTheme.gold)
-                Text("Auto Trader").font(.largeTitle.bold())
+                Text(preferencesOnly ? "Configure observations" : "Auto Trader").font(.largeTitle.bold())
                 Text("Account truth, market coverage and recorded decisions. Observation only.").foregroundStyle(.secondary)
                 if let error { Text(error).foregroundStyle(.orange) }
                 if let s = snapshot {
+                    if preferencesOnly {
+                        preferences(s, now: context.date)
+                    } else {
                     system(s, at: context.date)
                     section("ACCOUNT TRUTH") {
                         if s.accounts.isEmpty { Text("No eligible IBKR/Kraken/Aqua connections returned. Deleted Personal accounts are excluded.") }
@@ -86,38 +91,8 @@ struct AdvancedAdminOperationsView: View {
                         Text("Kraken baseline, Nov 12: 6/6 requests; 205–317 ms; BTC last-trade age 0.32–4.95 s. Historical sample, not a guarantee.")
                         Text("Spot holdings do not authorize shorting. Margin, futures and puts: UNKNOWN. Live execution: FALSE.")
                     }
-                    section("WATCHING NOW") {
-                        Text("Selected public-market observations. Server lifecycle controls monitoring; opening this screen never starts it.").font(.caption)
-                        ForEach($watch) { $item in
-                            DisclosureGroup {
-                                Toggle("\(item.group) · \(item.label)", isOn: $item.enabled)
-                                    .onChange(of: item.enabled) { _, _ in dirty = true }
-                                Text("\(item.support) · \(OperationsPresentation.permittedStatus(item.status, snapshotTime: s.generated_at, now: context.date)) · Trading: disabled").font(.caption)
-                                Text("\(item.provider ?? "Source unresolved") / \(item.provider_symbol ?? "symbol unresolved")").font(.caption)
-                                if let hint = item.catalog_symbol, item.support == "UNSUPPORTED" {
-                                    Text("Catalog only: \(hint) — provider coverage not verified").font(.caption2)
-                                }
-                                Text("Last observation: \(item.observed_at ?? "UNKNOWN") · Age: \(OperationsPresentation.age(item.observed_at, now: context.date))").font(.caption2)
-                                Text("Next observation: \(item.next_observation ?? "NOT SCHEDULED")").font(.caption2)
-                                Text(item.reason).font(.caption2).foregroundStyle(.secondary)
-                                Stepper("Priority \(item.priority)", value: $item.priority, in: 0...100)
-                                    .onChange(of: item.priority) { _, _ in dirty = true }
-                                Button("Inspect \(item.label)") { selected = s.observation?.rows.contains(where: { $0.instrument == item.id }) == true ? item.id : item.market_id }
-                                Text("Attempt: \(item.last_attempt ?? "NEVER") · Last success: \(item.last_success ?? "NEVER")").font(.caption2)
-                                Text("Last failure: \(item.last_failure ?? "NONE RECORDED") · \(item.failure_category ?? "—")").font(.caption2)
-                            } label: {
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text("\(item.label) · \(item.enabled ? "Selected" : "Disabled")")
-                                    Text(OperationsPresentation.permittedStatus(item.status, snapshotTime: s.generated_at, now: context.date)).font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                            Divider()
-                        }
-                        Button("Save watch preferences") { Task { await save() } }
-                            .buttonStyle(.borderedProminent).disabled(!dirty || busy)
-                        if dirty { Text("Unsaved preferences — automatic snapshot refresh paused.").font(.caption) }
-                    }
-                    section("SCANNER — BROAD DISCOVERY") {
+                    preferences(s, now: context.date)
+                    section("OES Scanner · Broad discovery") {
                         Text("Configured \(s.scanner.configured) · Observed \(s.scanner.observed) · Ranked \(s.scanner.ranked) · Stale \(s.scanner.stale)")
                         Text("Attempted: \(s.scanner.attempted.map(String.init) ?? "UNKNOWN") · Failed: \(s.scanner.failed.map(String.init) ?? "UNKNOWN")").font(.caption)
                         Text(s.scanner.attempt_note).font(.caption2)
@@ -220,6 +195,7 @@ struct AdvancedAdminOperationsView: View {
                         Text("Timing gate (:18 / :38): \(s.timing_gate)")
                         Text("Existing account-configured drawdown limits appear on account cards. Missing current account facts do not authorize sizing.").font(.caption)
                     }
+                    }
                 } else if busy { ProgressView("Reading operations snapshot…") }
                 else { Text("Operations snapshot unavailable. No account or engine state inferred.") }
                 Button("Refresh stored evidence") { Task { await load() } }.disabled(busy || dirty)
@@ -227,7 +203,7 @@ struct AdvancedAdminOperationsView: View {
         }
         .background(AppTheme.cardBlack)
         .foregroundStyle(AppTheme.primaryText)
-        .navigationTitle("Advanced Operations")
+        .navigationTitle(preferencesOnly ? "Observation" : "Advanced Operations")
         .appInlineNavigationTitle()
         .onAppear { visible = true }
         .onDisappear { visible = false }
@@ -243,6 +219,49 @@ struct AdvancedAdminOperationsView: View {
         }
     }
     }
+    private func preferences(_ s: AdminOperationsSnapshot, now: Date) -> some View {
+        section("Observation preferences") {
+            Text("Selected public-market observations. Server lifecycle controls monitoring; opening this screen never starts it.").font(.caption)
+            if let saveStatus { Text(saveStatus).font(.callout) }
+            let editable = AdminWatchPolicy.permits(s, draft: watch)
+            if !editable { Text("Read only. Verify execution is off and refresh the complete watch list.").foregroundStyle(.orange) }
+            ForEach($watch) { $item in
+                DisclosureGroup {
+                    Toggle("\(item.group) · \(item.label)", isOn: $item.enabled).disabled(!editable || busy)
+                        .onChange(of: item.enabled) { _, _ in dirty = true; saveStatus = nil }
+                    Text("\(item.support) · \(OperationsPresentation.permittedStatus(item.status, snapshotTime: s.generated_at, now: now)) · Trading: disabled").font(.caption)
+                    Text("\(item.provider ?? "Source unresolved") / \(item.provider_symbol ?? "symbol unresolved")").font(.caption)
+                    if let hint = item.catalog_symbol, item.support == "UNSUPPORTED" {
+                        Text("Catalog only: \(hint) — provider coverage not verified").font(.caption2)
+                    }
+                    Text("Last observation: \(item.observed_at ?? "UNKNOWN") · Age: \(OperationsPresentation.age(item.observed_at, now: now))").font(.caption2)
+                    Text("Next observation: \(item.next_observation ?? "NOT SCHEDULED")").font(.caption2)
+                    Text(item.reason).font(.caption2).foregroundStyle(.secondary)
+                    Stepper("Priority \(item.priority)", value: $item.priority, in: 0...100).disabled(!editable || busy)
+                        .onChange(of: item.priority) { _, _ in dirty = true; saveStatus = nil }
+                    if !preferencesOnly { Button("Inspect \(item.label)") { selected = s.observation?.rows.contains(where: { $0.instrument == item.id }) == true ? item.id : item.market_id } }
+                    Text("Attempt: \(item.last_attempt ?? "NEVER") · Last success: \(item.last_success ?? "NEVER")").font(.caption2)
+                    Text("Last failure: \(item.last_failure ?? "NONE RECORDED") · \(item.failure_category ?? "—")").font(.caption2)
+                } label: {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("\(item.label) · \(item.enabled ? "Selected" : "Disabled")")
+                        Text(OperationsPresentation.permittedStatus(item.status, snapshotTime: s.generated_at, now: now)).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                Divider()
+            }
+            Button("Save watch preferences") { Task { await save() } }
+                .buttonStyle(.borderedProminent).disabled(!dirty || busy || !editable)
+            if dirty {
+                Button("Discard changes and reload") {
+                    dirty = false
+                    Task { await load() }
+                }.disabled(busy)
+            }
+            if dirty { Text("Unsaved preferences — automatic snapshot refresh paused.").font(.caption) }
+        }
+    }
+
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(title).font(.headline).foregroundStyle(AppTheme.gold)
@@ -272,7 +291,7 @@ struct AdvancedAdminOperationsView: View {
             }
             Text("Scheduler heartbeat: \(s.heartbeat ?? "UNKNOWN — no scheduler heartbeat")")
             Text("Observation cycle: \(s.last_observation_cycle ?? "UNKNOWN")")
-            Text("Scanner cycle: \(s.scanner.last_cycle ?? "UNKNOWN")")
+            Text("OES Scanner cycle: \(s.scanner.last_cycle ?? "UNKNOWN")")
             Text("Latest ledger decision: \(s.last_decision ?? "UNKNOWN")")
             if let observation = s.observation {
                 Text("Last successful market observation: \(observation.last_success ?? "NEVER")")
@@ -331,12 +350,28 @@ struct AdvancedAdminOperationsView: View {
         } catch { snapshot = nil; self.error = "Operations unavailable or access denied. No current state inferred." }
     }
     @MainActor private func save() async {
-        guard !busy, let snapshot else { return }
+        guard dirty, !busy, let snapshot, AdminWatchPolicy.permits(snapshot, draft: watch) else { return }
+        let sent = watch
         busy = true
+        defer { busy = false }
         do {
-            try await APIService.shared.saveAdminWatch(accessToken: accessToken, revision: snapshot.revision, items: watch)
-            dirty = false; busy = false; await load()
-        } catch { busy = false; self.error = "Preferences not saved. Refresh/reopen to resolve a conflict; no automatic write retry." }
+            try await APIService.shared.saveAdminWatch(accessToken: accessToken, revision: snapshot.revision, items: sent)
+            let fresh = try await APIService.shared.fetchAdminOperations(accessToken: accessToken)
+            guard !Task.isCancelled else { return }
+            let matches = AdminWatchPolicy.matches(sent.map(\.preference), fresh.watch.map(\.preference))
+            self.snapshot = fresh
+            watch = fresh.watch
+            events = fresh.feed.events
+            cursor = fresh.feed.next_cursor
+            dirty = false
+            self.error = nil
+            saveStatus = matches ? "Observation preferences confirmed." : "Readback differs. Review the current preferences below."
+        } catch {
+            dirty = false
+            self.snapshot = nil
+            saveStatus = nil
+            self.error = "Save unconfirmed. Refresh stored evidence before editing again. No automatic write retry."
+        }
     }
     @MainActor private func older() async {
         guard !busy, let cursor else { return }

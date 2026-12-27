@@ -2,6 +2,7 @@ import SwiftUI
 
 struct AdminAutoTraderView: View {
     let accessToken: String
+    @ObservedObject private var session = AuthSessionCoordinator.shared
     @Environment(\.scenePhase) private var scenePhase
     @State private var visible = false
     @State private var snapshot: AdminOperationsSnapshot?
@@ -106,6 +107,18 @@ struct AdminAutoTraderView: View {
                     NavigationLink("Recent broker activity") { AdminBrokerActivityView(accessToken: accessToken) }
                     NavigationLink("Selected Trade Viewer") { ScrollView { AdminTraderCockpit(accessToken: accessToken).padding() }.navigationTitle("Trade Viewer") }
                     NavigationLink("Trade Intelligence") { TradeIntelligenceCenterView(accessToken: accessToken) }
+                }
+                Section("Observation") {
+                    NavigationLink("Configure observations") {
+                        AdvancedAdminOperationsView(accessToken: accessToken, preferencesOnly: true)
+                    }
+                    if BrokerRoomAccessPolicy.permits(session.capabilityProfile),
+                       EpisodeReplayAccess.permits(session.capabilityProfile) {
+                        NavigationLink("Select monitoring account") {
+                            OwnerRegistryView(accessToken: accessToken, generation: session.sessionGeneration)
+                        }
+                        Text("Review retained evidence and OES Scanner picks. Selection never starts monitoring.").font(.caption)
+                    }
                 }
                 Section("Advanced") { NavigationLink("Evidence, source coverage & watch preferences") { AdvancedAdminOperationsView(accessToken: accessToken) } }
             }.navigationTitle("Auto Trader").appInlineNavigationTitle()

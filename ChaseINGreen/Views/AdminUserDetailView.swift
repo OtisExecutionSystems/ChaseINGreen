@@ -56,6 +56,14 @@ struct AdminUserDetailView: View {
     #endif
     }
 
+    private var subject: String? { APIRefreshKey.displaySubject(accessToken: accessToken) }
+    private var accessLocked: Bool { subject?.isEmpty != false || subject == user.auth0UserId }
+    private var patch: AdminUserUpdateRequest {
+        AdminUserUpdateRequest(user: user, subject: subject, alias: alias, testerGroup: testerGroup,
+                               version: appVersionLabel, notes: notes, plan: selectedPlan,
+                               secret: hasSecretAccess, banned: isBanned)
+    }
+
     private let plans = [
         "automatic",
         "admin",
@@ -72,7 +80,7 @@ struct AdminUserDetailView: View {
 
         _alias = State(initialValue: user.alias ?? "")
         _selectedPlan = State(
-            initialValue: user.adminPlanOverride == "admin" ? "admin" : "automatic"
+            initialValue: user.adminPlanOverride ?? "automatic"
         )
         _testerGroup = State(initialValue: user.testerGroup ?? "")
         _appVersionLabel = State(initialValue: user.appVersionLabel ?? "")
@@ -88,7 +96,7 @@ struct AdminUserDetailView: View {
                     headerSection
                     diagnosticSection
                     editSection
-                    dangerSection
+                    dangerSection.disabled(accessLocked)
                     saveButton
 
                     if let errorMessage {
@@ -109,11 +117,11 @@ struct AdminUserDetailView: View {
             do { accessHistory = try await APIService.shared.adminAccessHistory(userId: user.id, accessToken: accessToken) }
             catch { historyUnavailable = true }
         }
-        .confirmationDialog("Confirm administrative access change", isPresented: $confirmAccessChange, titleVisibility: .visible) {
+        .confirmationDialog("Review customer changes", isPresented: $confirmAccessChange, titleVisibility: .visible) {
             Button("Confirm these account changes") { Task { await saveChanges() } }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("\(user.email ?? user.displayIdentity)\nOverride: \(user.adminPlanOverride ?? "automatic") → \(selectedPlan)\nSecret: \(user.isSecret ? "on" : "off") → \(hasSecretAccess ? "on" : "off")\nRestricted: \(user.isBanned ? "yes" : "no") → \(isBanned ? "yes" : "no")\nThis changes application access, not Apple billing. It does not cancel, refund or renew an Apple subscription.")
+            Text(([user.email ?? user.displayIdentity] + patch.review + ["Apple billing stays separate."]).joined(separator: "\n"))
         }
         #if os(iOS)
         .appInlineNavigationTitle()
@@ -183,7 +191,7 @@ struct AdminUserDetailView: View {
                 let missing = details.filter { $0.1 == nil }.map { $0.0 }
                 if !missing.isEmpty { diagnosticRow("Unavailable", missing.joined(separator: ", ")) }
             }
-            DisclosureGroup("Administrative change history") {
+            DisclosureGroup("Access history") {
                 if let history = accessHistory {
                     Text(history.retention).font(.caption)
                     if history.events.isEmpty { Text("No retained change events available.").font(.caption) }
@@ -208,6 +216,9 @@ struct AdminUserDetailView: View {
                 .textFieldStyle(.plain).foregroundStyle(.white).padding(12).background(.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10))
 
             Picker("Administrative access", selection: $selectedPlan) {
+                if let previous = user.adminPlanOverride, !plans.contains(previous) {
+                    Text("Existing override · keep").tag(previous)
+                }
                 ForEach(plans, id: \.self) { plan in
                     Text(
                         plan == "automatic"
@@ -218,6 +229,8 @@ struct AdminUserDetailView: View {
                 }
             }
 
+            .disabled(accessLocked)
+            if accessLocked { Text("Access controls require a verified, different account.").font(.caption) }
             Text("Overrides change access only. Apple billing stays separate.")
             .font(.caption)
             .foregroundStyle(AppTheme.secondaryText)
@@ -279,9 +292,7 @@ struct AdminUserDetailView: View {
 
     private var saveButton: some View {
         Button {
-            if selectedPlan != (user.adminPlanOverride ?? "automatic") || hasSecretAccess != user.isSecret || isBanned != user.isBanned {
-                confirmAccessChange = true
-            } else { Task { await saveChanges() } }
+            confirmAccessChange = true
         } label: {
             HStack {
                 if isSaving {
@@ -289,7 +300,7 @@ struct AdminUserDetailView: View {
                         .tint(AppTheme.deepBlack)
                 }
 
-                Text(isSaving ? "Saving..." : "Save Admin Changes")
+                Text(isSaving ? "Saving..." : "Review changes")
                     .font(.headline.bold())
             }
             .frame(maxWidth: .infinity)
@@ -299,26 +310,15 @@ struct AdminUserDetailView: View {
         .foregroundStyle(AppTheme.deepBlack)
         .background(AppTheme.gold)
         .clipShape(RoundedRectangle(cornerRadius: 16))
-        .disabled(isSaving)
-        .opacity(isSaving ? 0.6 : 1)
+        .disabled(isSaving || patch.review.isEmpty)
+        .opacity(isSaving || patch.review.isEmpty ? 0.6 : 1)
     }
 
     private func saveChanges() async {
+        let payload = patch
+        guard !isSaving, !payload.review.isEmpty else { return }
         isSaving = true
         defer { isSaving = false }
-
-        let payload = AdminUserUpdateRequest(
-            alias: clean(alias),
-            plan: selectedPlan,
-            isPremium: nil,
-            isGold: nil,
-            isSecret: hasSecretAccess,
-            isAdmin: nil,
-            testerGroup: clean(testerGroup),
-            appVersionLabel: clean(appVersionLabel),
-            notes: clean(notes),
-            isBanned: isBanned
-        )
 
         do {
             errorMessage = nil
@@ -329,16 +329,15 @@ struct AdminUserDetailView: View {
                 accessToken: accessToken
             )
 
+            guard updatedUser.id == user.id, updatedUser.auth0UserId == user.auth0UserId else {
+                errorMessage = "Unexpected account response. Refresh the directory before continuing."
+                return
+            }
             onSave(updatedUser)
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
         }
-    }
-
-    private func clean(_ value: String) -> String? {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? nil : trimmed
     }
 
     private func sectionTitle(_ title: String) -> some View {

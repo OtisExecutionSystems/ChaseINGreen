@@ -850,17 +850,12 @@ struct DashboardView: View {
                     dashboard.symbolShortcutSection
                     dashboard.selectedWatchlistShortcutSection
                     dashboard.quoteSection
-                    dashboard.pnlSummarySection
                     if dashboard.canUseTradeAI {
                         dashboard.preTradeContextSection
                         dashboard.tradeOpportunitySection
                     }
 
-                    dashboard.tradeAlertSection
-                    dashboard.activeTradesSection
-                    DisclosureGroup("Accounts · grouped positions & P/L") { dashboard.accountGroupsSection }
                     dashboard.calendarShortcutSection
-                    DisclosureGroup("Performance summary") { dashboard.tradeStatsSection }
                 }
                 .padding()
             }
@@ -870,21 +865,16 @@ struct DashboardView: View {
         private var desktopMarket: some View {
             VStack(alignment: .leading, spacing: 16) {
                 dashboard.quoteSection
-                dashboard.pnlSummarySection
                 if dashboard.canUseTradeAI {
                     dashboard.preTradeContextSection
                     dashboard.tradeOpportunitySection
                 }
-                dashboard.tradeAlertSection
             }
         }
 
         private var desktopPositions: some View {
             VStack(alignment: .leading, spacing: 16) {
-                dashboard.activeTradesSection
-                DisclosureGroup("Accounts · grouped positions & P/L") { dashboard.accountGroupsSection }
                 dashboard.calendarShortcutSection
-                DisclosureGroup("Performance summary") { dashboard.tradeStatsSection }
             }
         }
     }
@@ -951,8 +941,8 @@ struct DashboardView: View {
             .font(.subheadline)
             .foregroundStyle(AppTheme.secondaryText)
 
-        if let errorMessage {
-            Text(errorMessage)
+        if errorMessage != nil {
+            Text("Some data is unavailable. Open Positions & performance for details.")
                 .font(.caption.bold())
                 .foregroundStyle(AppTheme.danger)
         }
@@ -1061,26 +1051,67 @@ struct DashboardView: View {
     }
 
     private var headerStatsSection: some View {
-        #if os(macOS)
-        HStack(spacing: 20) {
-            Label("\(trades.count) open trades", systemImage: "chart.line.uptrend.xyaxis")
+        VStack(alignment: .leading, spacing: 12) {
             Label("Watching \(selectedSymbol.displayName)", systemImage: selectedSymbol.systemImage)
-        }.font(.callout).padding(.vertical, 4)
-        #else
-        HStack(spacing: 12) {
-            statCard(
-                title: "Open Trades",
-                value: "\(trades.count)",
-                systemImage: "chart.line.uptrend.xyaxis"
-            )
+            NavigationLink {
+                PositionsDetail(dashboard: self)
+            } label: {
+                Label("Positions & performance", systemImage: "chart.line.uptrend.xyaxis")
+            }
+            if discoverySession.capabilityProfile?.canUseDiscovery == true {
+                NavigationLink {
+                    OpportunityScreenerView(accessToken: accessToken)
+                } label: {
+                    Label("OES Scanner", systemImage: "scope")
+                }
+            }
+        }.tint(AppTheme.gold)
+    }
 
-            statCard(
-                title: "Watching",
-                value: selectedSymbol.displayName,
-                systemImage: selectedSymbol.systemImage
-            )
+    private struct PositionsDetail: View {
+        let dashboard: DashboardView
+
+        var body: some View {
+            AppBackground {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if let message = dashboard.errorMessage { Text(message).foregroundStyle(.orange) }
+                        dashboard.accountContextSection
+                        dashboard.pnlSummarySection
+                        dashboard.tradeAlertSection
+                        dashboard.activeTradesSection
+                        DisclosureGroup("Accounts · grouped positions & P/L") { dashboard.accountGroupsSection }
+                        DisclosureGroup("Performance summary") { dashboard.tradeStatsSection }
+                    }.frame(maxWidth: 960).padding()
+                }
+            }
+            .navigationTitle("Positions & performance")
+            .privacySensitive()
         }
-        #endif
+    }
+
+    private var accountContextSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Label("\(trades.count) open trades", systemImage: "chart.line.uptrend.xyaxis")
+            if !brokerAccounts.isEmpty {
+                Picker("Account context", selection: $selectedDashboardAccountID) {
+                    Text("General market").tag(String?.none)
+                    ForEach(brokerAccounts) { account in
+                        Text("\(account.broker) · \(account.accountName ?? account.accountId)\(marketContextAvailable(account) ? "" : " — source unavailable")")
+                            .tag(Optional(String(describing: account.id).lowercased()))
+                            .disabled(!marketContextAvailable(account))
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+
+            if selectedMarketContextUnavailable || brokerAccounts.contains(where: { !marketContextAvailable($0) }) {
+                Text(unavailableIBKRMessage).font(.caption).foregroundStyle(.secondary)
+            }
+            if selectedMarketContextUnavailable {
+                Button("Use General market") { selectedDashboardAccountID = nil }
+            }
+        }
     }
 
     private var headerQuickEntryButton: some View {
@@ -1409,22 +1440,8 @@ struct DashboardView: View {
     private var quoteSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             sectionTitle("Live Market")
-            if !brokerAccounts.isEmpty {
-                Picker("Account context", selection: $selectedDashboardAccountID) {
-                    Text("General market").tag(String?.none)
-                    ForEach(brokerAccounts) { account in
-                        Text("\(account.broker) · \(account.accountName ?? account.accountId)\(marketContextAvailable(account) ? "" : " — source unavailable")")
-                            .tag(Optional(String(describing: account.id).lowercased()))
-                            .disabled(!marketContextAvailable(account))
-                    }
-                }
-                .pickerStyle(.menu)
-            }
-
-            if selectedMarketContextUnavailable || brokerAccounts.contains(where: { !marketContextAvailable($0) }) {
-                Text(unavailableIBKRMessage).font(.caption).foregroundStyle(.secondary)
-            }
             if selectedMarketContextUnavailable {
+                Text("Market source unavailable. Review the account in Positions & performance.").font(.caption)
                 Button("Use General market") { selectedDashboardAccountID = nil }
             }
             if let quote = currentQuote, !selectedMarketContextUnavailable {

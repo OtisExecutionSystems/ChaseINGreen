@@ -55,22 +55,23 @@ struct APIRefreshKey: Hashable {
     static func ownerScope(accessToken: String) -> String {
         // Cache ownership follows the stable Auth0 subject, not rotating
         // access-token bytes. This is not an authorization decision.
-        let parts = accessToken.split(separator: ".")
-        let subject: String? = {
-            guard parts.count == 3 else { return nil }
-            var encoded = String(parts[1])
-                .replacingOccurrences(of: "-", with: "+")
-                .replacingOccurrences(of: "_", with: "/")
-            encoded += String(repeating: "=", count: (4 - encoded.count % 4) % 4)
-            guard let data = Data(base64Encoded: encoded),
-                  let object = try? JSONSerialization.jsonObject(with: data)
-                    as? [String: Any] else { return nil }
-            return object["sub"] as? String
-        }()
+        let subject = displaySubject(accessToken: accessToken)
         let digest = SHA256.hash(data: Data((subject ?? accessToken).utf8))
-        return digest.prefix(12).map {
-            String(format: "%02x", $0)
-        }.joined()
+        return digest.prefix(12).map { String(format: "%02x", $0) }.joined()
+    }
+
+    // For UI safeguards only. The server authorizes every change.
+    static func displaySubject(accessToken: String) -> String? {
+        let parts = accessToken.split(separator: ".")
+        guard parts.count == 3 else { return nil }
+        var encoded = String(parts[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        encoded += String(repeating: "=", count: (4 - encoded.count % 4) % 4)
+        guard let data = Data(base64Encoded: encoded),
+              let object = try? JSONSerialization.jsonObject(with: data)
+                as? [String: Any] else { return nil }
+        return object["sub"] as? String
     }
 
     var storageKey: String {

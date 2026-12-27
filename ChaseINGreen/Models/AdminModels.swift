@@ -255,29 +255,50 @@ struct AdminUserResponse: Identifiable, Codable {
 }
 
 
-struct AdminUserUpdateRequest: Codable {
-    let alias: String?
-    let plan: String?
-    let isPremium: Bool?
-    let isGold: Bool?
-    let isSecret: Bool?
-    let isAdmin: Bool?
-    let testerGroup: String?
-    let appVersionLabel: String?
-    let notes: String?
-    let isBanned: Bool?
+/// PATCH distinguishes an omitted field from an explicit clear.
+struct AdminUserUpdateRequest: Encodable {
+    private enum Field: String, CodingKey {
+        case alias, notes, plan
+        case testerGroup = "tester_group", version = "app_version_label"
+        case secret = "is_secret", banned = "is_banned"
+    }
+    private var strings: [Field: String] = [:]
+    private var flags: [Field: Bool] = [:]
+    private(set) var review: [String] = []
 
-    enum CodingKeys: String, CodingKey {
-        case alias
-        case plan
-        case isPremium = "is_premium"
-        case isGold = "is_gold"
-        case isSecret = "is_secret"
-        case isAdmin = "is_admin"
-        case testerGroup = "tester_group"
-        case appVersionLabel = "app_version_label"
-        case notes
-        case isBanned = "is_banned"
+    init(user: AdminUserResponse, subject: String?, alias: String, testerGroup: String,
+         version: String, notes: String, plan: String, secret: Bool, banned: Bool) {
+        func clean(_ value: String) -> String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let fields: [(Field, String, String?, String)] = [
+            (.alias, "Alias", user.alias, alias), (.testerGroup, "Tester group", user.testerGroup, testerGroup),
+            (.version, "Version label", user.appVersionLabel, version), (.notes, "Notes", user.notes, notes)
+        ]
+        for (key, label, old, value) in fields where clean(value) != clean(old ?? "") {
+            strings[key] = clean(value)
+            review.append(label + " → " + (clean(value).isEmpty ? "Clear" : clean(value)))
+        }
+        guard let subject, !subject.isEmpty, subject != user.auth0UserId else { return }
+        if ["automatic", "admin"].contains(plan), plan != (user.adminPlanOverride ?? "automatic") {
+            strings[.plan] = plan
+            review.append("Access → " + plan)
+        }
+        if !user.isAdmin && secret != user.isSecret {
+            flags[.secret] = secret
+            review.append(secret ? "Enable secret access" : "Remove secret access")
+        }
+        if banned != user.isBanned {
+            flags[.banned] = banned
+            review.append(banned ? "Ban account" : "Remove ban")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var body = encoder.container(keyedBy: Field.self)
+        for (key, value) in strings {
+            if value.isEmpty { try body.encodeNil(forKey: key) }
+            else { try body.encode(value, forKey: key) }
+        }
+        for (key, value) in flags { try body.encode(value, forKey: key) }
     }
 }
 

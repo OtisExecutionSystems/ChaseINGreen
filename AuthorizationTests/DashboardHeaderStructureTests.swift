@@ -24,3 +24,23 @@ final class DashboardHeaderStructureTests: XCTestCase {
         XCTAssertFalse(component.contains("AnyView"))
     }
 }
+
+extension DashboardHeaderStructureTests {
+    func testTradeHomeKeepsPrivateSectionsBehindNavigation() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appendingPathComponent("ChaseINGreen/Views/DashboardView.swift"), encoding: .utf8)
+        let home = try XCTUnwrap(source.range(of: "private struct DashboardContent"))
+        let detail = try XCTUnwrap(source.range(of: "private struct PositionsDetail"))
+        let end = try XCTUnwrap(source.range(of: "private var headerQuickEntryButton"))
+        let shell = source[home.lowerBound..<detail.lowerBound]
+        let positions = source[detail.lowerBound..<end.lowerBound]
+        for item in ["pnlSummarySection", "tradeAlertSection", "activeTradesSection", "accountGroupsSection", "tradeStatsSection", "trades.count", "account.accountName"] {
+            XCTAssertFalse(shell.contains(item), item)
+            XCTAssertTrue(positions.contains(item), item)
+        }
+        XCTAssertTrue(shell.contains("Positions & performance"))
+        XCTAssertTrue(shell.contains("emergencyTopStrip"))
+        XCTAssertTrue(shell.contains("canUseDiscovery == true"))
+        XCTAssertTrue(shell.contains("OES Scanner"))
+    }
+}

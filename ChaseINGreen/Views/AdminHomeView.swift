@@ -16,10 +16,14 @@ struct AdminHomeView: View {
     @State private var userFilter = "All"
     @State private var userLimit = 30
     @State private var userSort = [KeyPathComparator(\AdminUserResponse.displayIdentity)]
-    @State private var usersWidth: CGFloat = 600
+    #if os(macOS)
+    @State private var showTable = false
+    #endif
     private var filteredUsers: [AdminUserResponse] {
-        users.filter { user in
-            let search = userSearch.isEmpty || (user.profileName ?? "").localizedCaseInsensitiveContains(userSearch) || user.displayIdentity.localizedCaseInsensitiveContains(userSearch) || user.accountReference.localizedCaseInsensitiveContains(userSearch) || (user.email ?? "").localizedCaseInsensitiveContains(userSearch) || (user.alias ?? "").localizedCaseInsensitiveContains(userSearch)
+        let query = userSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        return users.filter { user in
+            let fields = [user.profileName, user.displayIdentity, user.accountReference, user.email, user.alias, user.testerGroup]
+            let search = query.isEmpty || fields.contains { $0?.localizedCaseInsensitiveContains(query) == true }
             let filter: Bool
             switch userFilter {
             case "Recent": filter = user.recentlyActive == true
@@ -72,6 +76,7 @@ struct AdminHomeView: View {
                         Label(pendingCount.map { "\($0) Pending Action\($0 == 1 ? "" : "s")" } ?? "Pending Actions · Check status", systemImage: "tray.full.fill")
                             .font(.headline).foregroundStyle(AppTheme.gold).padding(.vertical, 8)
                     }
+                    .buttonStyle(.plain)
                     adminGroup("Overview") {
                         NavigationLink("Users · \(users.count)") { AppBackground { ScrollView { LazyVStack { usersSection }.frame(maxWidth: 1100).padding().frame(maxWidth: .infinity) } }.navigationTitle("Users").environment(\.colorScheme, .dark) }
                         NavigationLink("Subscriptions & account overview") { ScrollView { dashboardSection.padding() }.navigationTitle("Overview") }
@@ -128,7 +133,7 @@ struct AdminHomeView: View {
     private func adminGroup<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(title).font(.headline).foregroundStyle(AppTheme.gold)
-            content().frame(maxWidth: .infinity, alignment: .leading)
+            content().buttonStyle(.plain).frame(maxWidth: .infinity, alignment: .leading)
         }.padding().background(AppTheme.cardBlack).clipShape(RoundedRectangle(cornerRadius: 14))
     }
 
@@ -270,7 +275,7 @@ struct AdminHomeView: View {
     }
 
     @ViewBuilder private var customerOverview: some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 92))], spacing: 6) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
             ForEach(rosterStats, id: \.0) { item in
                 Button {
                     userFilter = item.1
@@ -303,6 +308,7 @@ struct AdminHomeView: View {
 
     @ViewBuilder private var rosterTools: some View {
         TextField("Search users", text: $userSearch, prompt: Text("Name, alias, email or reference").foregroundColor(.white.opacity(0.75)))
+            .accessibilityHint("Also searches tester groups")
             .textFieldStyle(.plain).foregroundStyle(.white).padding(11)
             .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
         HStack {
@@ -324,47 +330,52 @@ struct AdminHomeView: View {
         VStack(alignment: .leading, spacing: 10) {
             if users.isEmpty { Text(isLoading ? "Loading accounts…" : "No records loaded") }
             else { customerOverview }
+            if let total = dashboard?.users.total, total != users.count {
+                Text("Directory and dashboard totals differ. Refresh before editing.").foregroundStyle(.orange)
+                Button("Refresh directory") { Task { await loadAdminData() } }.disabled(isLoading)
+            }
             rosterTools
             if !users.isEmpty && filteredUsers.isEmpty { Text("No matching accounts") }
             #if os(macOS)
-            Table(Array(filteredUsers.prefix(userLimit)), sortOrder: $userSort) {
-                TableColumn("User", value: \.displayIdentity) { user in
-                    NavigationLink {
-                        AdminUserDetailView(accessToken: accessToken, user: user) { updated in
-                            replaceUser(updated)
+            Toggle("Table view", isOn: $showTable).toggleStyle(.switch)
+            if showTable {
+                Table(Array(filteredUsers.prefix(userLimit)), sortOrder: $userSort) {
+                    TableColumn("User", value: \.displayIdentity) { user in
+                        NavigationLink {
+                            AdminUserDetailView(accessToken: accessToken, user: user) { updated in
+                                replaceUser(updated)
+                            }
+                        } label: {
+                            VStack(alignment: .leading) { Text(user.displayIdentity); Text(user.accountReference + " • " + user.contactLabel).font(.caption).foregroundStyle(.secondary) }.lineLimit(1)
                         }
-                    } label: {
-                        VStack(alignment: .leading) { Text(user.displayIdentity); Text(user.accountReference + " • " + user.contactLabel).font(.caption).foregroundStyle(.secondary) }.lineLimit(1)
                     }
-                }
-                TableColumn("Provider") { user in Text(user.providerLabel) }.width(min: 75, ideal: 95, max: 130)
-                TableColumn("Access", value: \.reportedMembershipLabel) { user in Text(user.reportedMembershipLabel) }.width(min: 65, ideal: 80, max: 100)
-                if usersWidth >= 760 {
+                    TableColumn("Provider") { user in Text(user.providerLabel) }.width(min: 75, ideal: 95, max: 130)
+                    TableColumn("Access", value: \.reportedMembershipLabel) { user in Text(user.reportedMembershipLabel) }.width(min: 65, ideal: 80, max: 100)
                     TableColumn("Subscription source") { user in Text(user.subscriptionSourceLabel) }.width(min: 170, ideal: 190)
                     TableColumn("Status") { user in Text(user.isBanned ? "Banned" : "Not banned") }.width(min: 80, ideal: 90, max: 110)
                 }
-            }
-            .frame(height: min(520, max(180, CGFloat(min(filteredUsers.count, userLimit)) * 46 + 40)))
-            .background(GeometryReader { geometry in
-                Color.clear.onAppear { usersWidth = geometry.size.width }
-                    .onChange(of: geometry.size.width) { _, width in usersWidth = width }
-            })
+                .frame(height: min(520, max(180, CGFloat(min(filteredUsers.count, userLimit)) * 46 + 40)))
+            } else { customerCards }
             #else
-            ForEach(Array(filteredUsers.prefix(userLimit))) { user in
-                NavigationLink {
-                    AdminUserDetailView(
-                        accessToken: accessToken,
-                        user: user
-                    ) { updatedUser in
-                        replaceUser(updatedUser)
-                    }
-                } label: {
-                    userRow(user)
-                }
-                .buttonStyle(.plain)
-            }
+            customerCards
             #endif
             if filteredUsers.count > userLimit { Button("Load 30 more users") { userLimit += 30 } }
+        }
+    }
+
+    private var customerCards: some View {
+        ForEach(Array(filteredUsers.prefix(userLimit))) { user in
+            NavigationLink {
+                AdminUserDetailView(
+                    accessToken: accessToken,
+                    user: user
+                ) { updatedUser in
+                    replaceUser(updatedUser)
+                }
+            } label: {
+                userRow(user)
+            }
+            .buttonStyle(.plain)
         }
     }
 

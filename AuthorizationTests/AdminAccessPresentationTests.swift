@@ -143,3 +143,51 @@ final class AdminAccessPresentationTests: XCTestCase {
         )
     }
 }
+
+extension AdminAccessPresentationTests {
+    func testReviewAndMinimalPatch() throws {
+        let user = makeUser(alias: "Fixture")
+        func patch(_ subject: String?, alias: String, plan: String) -> AdminUserUpdateRequest {
+            AdminUserUpdateRequest(user: user, subject: subject, alias: alias, testerGroup: "",
+                                   version: "", notes: "", plan: plan, secret: true, banned: true)
+        }
+        let clear = patch(user.auth0UserId, alias: " ", plan: "admin")
+        XCTAssertEqual(clear.review, ["Alias → Clear"])
+        let encoded = try JSONSerialization.jsonObject(with: JSONEncoder().encode(clear)) as? [String: Any]
+        XCTAssertEqual(encoded?.count, 1)
+        XCTAssertTrue(encoded?["alias"] is NSNull)
+        XCTAssertTrue(patch(nil, alias: "Fixture", plan: "admin").review.isEmpty)
+        let change = patch("other", alias: " Fixture ", plan: "gold")
+        let body = try JSONSerialization.jsonObject(with: JSONEncoder().encode(change)) as? [String: Bool]
+        XCTAssertEqual(body, ["is_secret": true, "is_banned": true])
+        XCTAssertEqual(patch("other", alias: "Fixture", plan: "admin").review.count, 3)
+    }
+
+    func testPreferenceReadbackUsesIDAndActualValues() {
+        typealias Item = AdminWatchPolicy.Preference
+        let a = Item(id: "a", enabled: true, priority: 1)
+        let b = Item(id: "b", enabled: false, priority: 2)
+        XCTAssertTrue(AdminWatchPolicy.matches([a,b], [b,a]))
+        XCTAssertFalse(AdminWatchPolicy.matches([a,b], [a,a]))
+        XCTAssertFalse(AdminWatchPolicy.matches([a,b], [a]))
+        XCTAssertFalse(AdminWatchPolicy.matches([a], [Item(id: "a", enabled: false, priority: 1)]))
+        XCTAssertFalse(AdminWatchPolicy.matches([a], [Item(id: "a", enabled: true, priority: 2)]))
+    }
+
+    func testWatchSafetyAndContract() {
+        let rows = (0..<11).map(String.init)
+        func allowed(_ ids: [String], _ revision: Int = 0, _ trading: Bool = false,
+                     _ observer: Bool? = false, _ priority: Int = 0) -> Bool {
+            AdminWatchPolicy.editable(revision: revision, trading: trading, observerTrading: observer,
+                                      ids: ids, priorities: Array(repeating: priority, count: ids.count))
+        }
+        XCTAssertTrue(allowed(rows))
+        XCTAssertFalse(allowed(Array(rows.dropLast())))
+        XCTAssertFalse(allowed(rows.dropLast() + ["0"]))
+        XCTAssertFalse(allowed(rows.dropLast() + [" "]))
+        XCTAssertFalse(allowed(rows, -1))
+        XCTAssertFalse(allowed(rows, 0, true))
+        XCTAssertFalse(allowed(rows, 0, false, true))
+        XCTAssertFalse(allowed(rows, 0, false, false, 101))
+    }
+}

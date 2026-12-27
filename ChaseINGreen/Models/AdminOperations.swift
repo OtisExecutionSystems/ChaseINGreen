@@ -212,3 +212,37 @@ struct BrokerOperationsEvent: Decodable, Identifiable {
     let warnings: [String]
     let execution_enabled: Bool
 }
+
+enum AdminWatchPolicy {
+    static func editable(revision: Int, trading: Bool, observerTrading: Bool?,
+                         ids: [String], priorities: [Int]) -> Bool {
+        revision >= 0 && !trading && observerTrading != true &&
+        ids.count == 11 && Set(ids).count == ids.count &&
+        ids.allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } &&
+        priorities.count == ids.count && priorities.allSatisfy { (0...100).contains($0) }
+    }
+
+    struct Preference: Hashable {
+        let id: String
+        let enabled: Bool
+        let priority: Int
+    }
+
+    static func matches(_ expected: [Preference], _ actual: [Preference]) -> Bool {
+        !expected.isEmpty && Set(expected.map(\.id)).count == expected.count &&
+        expected.count == actual.count && Set(expected) == Set(actual)
+    }
+
+    static func permits(_ snapshot: AdminOperationsSnapshot, draft: [OperationsWatch]) -> Bool {
+        Set(snapshot.watch.map(\.id)) == Set(draft.map(\.id)) &&
+        editable(revision: snapshot.revision, trading: snapshot.trading_enabled,
+                 observerTrading: snapshot.observation?.trading_enabled,
+                 ids: draft.map(\.id), priorities: draft.map(\.priority))
+    }
+}
+
+extension OperationsWatch {
+    var preference: AdminWatchPolicy.Preference {
+        .init(id: id, enabled: enabled, priority: priority)
+    }
+}
