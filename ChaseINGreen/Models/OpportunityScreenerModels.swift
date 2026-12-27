@@ -689,7 +689,29 @@ struct MovementSnapshot: Sendable {
     struct Item: Identifiable, Sendable {
         let quote: Quote
         let stock: MarketScan.Row?
-        var id: String { quote.provider + ":" + quote.product + ":" + quote.native }
+        let id, tickerKey, nativeKey, baseKey: String
+        init(quote: Quote, stock: MarketScan.Row?) {
+            self.quote = quote
+            self.stock = stock
+            id = quote.provider + ":" + quote.product + ":" + quote.native
+            tickerKey = WorkstationInstrumentSearch.key(quote.symbol)
+            nativeKey = WorkstationInstrumentSearch.key(quote.native)
+            let token = quote.symbol.uppercased().prefix { $0.isLetter || $0.isNumber }
+            let currency = quote.currency.uppercased()
+            baseKey = token.count > currency.count && token.hasSuffix(currency) && token.count == tickerKey.count
+                ? String(token.dropLast(currency.count)) : String(token)
+        }
+        var sortableVolume: Double? {
+            guard let v = quote.volume, v.isFinite, v >= 0, quote.volumeUnit?.isEmpty == false,
+                  quote.volumeWindow?.isEmpty == false else { return nil }
+            return v
+        }
+        func rank(_ query: String) -> Int? {
+            if query.isEmpty || tickerKey == query || nativeKey == query { return 0 }
+            if baseKey == query { return 1 }
+            if tickerKey.hasPrefix(query) || nativeKey.hasPrefix(query) { return 2 }
+            return tickerKey.contains(query) || nativeKey.contains(query) ? 3 : nil
+        }
         func freshness(_ now: Date) -> String? {
             guard quote.price != nil else { return nil }
             if let stock {
@@ -741,5 +763,53 @@ struct MovementSnapshot: Sendable {
         }
         guard q.price != nil, let pct = q.changePct, pct.isFinite else { unknown.append(item); return }
         if pct > 0 { up.append(item) } else if pct < 0 { down.append(item) } else { flat.append(item) }
+    }
+}
+
+enum DiscoverOrder: String, CaseIterable, Sendable {
+    case movement = "Movement", ticker = "Ticker A–Z", price = "Price", volume = "Volume"
+}
+
+struct DiscoverStrip: Identifiable {
+    let id: Int
+    let rows: [MovementSnapshot.Item]
+    var title: String { ["↑  Going Up", "—  Neutral", "↓  Going Down", "Change unavailable", "Price unavailable"][id] }
+
+    static func groups(_ snapshots: [MovementSnapshot], query: String, order: DiscoverOrder,
+                       direction: String) -> [Self] {
+        typealias Entry = (rank: Int, item: MovementSnapshot.Item)
+        let key = WorkstationInstrumentSearch.key(query)
+        var buckets = Array(repeating: [Entry](), count: 5)
+        for batch in snapshots {
+            for (index, rows) in [batch.up, batch.flat, batch.down, batch.unknown].enumerated() {
+                if (index != 3 || key.isEmpty) && (direction == "Long" && index != 0 || direction == "Short" && index != 2) { continue }
+                for row in rows {
+                    guard let rank = row.rank(key) else { continue }
+                    buckets[row.quote.price == nil ? 4 : index].append((rank, row))
+                }
+            }
+        }
+        var result = [Self]()
+        for i in buckets.indices where !buckets[i].isEmpty {
+            buckets[i].sort { lhs, rhs in
+                if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+                let a = lhs.item, b = rhs.item
+                switch order {
+                case .movement:
+                    let x = abs(a.quote.changePct ?? 0), y = abs(b.quote.changePct ?? 0)
+                    if i < 3 && x != y { return x > y }
+                case .ticker: break
+                case .price:
+                    if a.quote.price != b.quote.price { return (a.quote.price ?? -1) > (b.quote.price ?? -1) }
+                case .volume:
+                    let x = a.sortableVolume ?? -1, y = b.sortableVolume ?? -1
+                    if x != y { return x > y }
+                }
+                return a.tickerKey == b.tickerKey ? a.id < b.id : a.tickerKey < b.tickerKey
+            }
+            result.append(Self(id: i, rows: buckets[i].map { $0.item }))
+        }
+        // An exact unpriced ticker must precede a strip containing only quote-currency matches.
+        return result.sorted { buckets[$0.id][0].rank < buckets[$1.id][0].rank }
     }
 }

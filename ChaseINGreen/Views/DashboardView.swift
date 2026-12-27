@@ -496,7 +496,7 @@ struct DashboardView: View {
     @State private var showingDiscover = false
     private func selectDiscover(_ value: Bool) {
         if value {
-            movements.measure(movements.snapshots[movements.source] == nil ? "cold-open" : "cached-open")
+            movements.measure(movements.catalogs.isEmpty ? "cold-open" : "cached-open")
         }
         #if os(macOS)
         var transaction = Transaction(animation: nil)

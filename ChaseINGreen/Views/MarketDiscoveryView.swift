@@ -3,20 +3,27 @@ import SwiftUI
 @MainActor final class DiscoverFeed: ObservableObject {
     private(set) var snapshots = [DiscoverSource: MovementSnapshot]()
     @Published private(set) var failed = Set<DiscoverSource>()
-    @Published private(set) var source = DiscoverSource.kraken
+    @Published private(set) var source: DiscoverSource?
+    @Published var search = ""
+    @Published var order = DiscoverOrder.movement
+    var catalogs: [MovementSnapshot] {
+        if let source { return [snapshots[source]].compactMap { $0 } }
+        return DiscoverSource.providers.compactMap { snapshots[$0] }
+    }
     @Published private(set) var direction = "Both"
     // Interrupt only idle waits. Never cancel or duplicate a broker read on selection.
     private var idle = [DiscoverSource: Task<Void, Never>]()
     var visible = false {
-        didSet { if visible && !oldValue { idle[source]?.cancel() } }
+        didSet { if visible && !oldValue, let source { idle[source]?.cancel() } }
     }
     private(set) var owner: UInt64?
     private var denied = false
     func clear() {
         snapshots.removeAll()
         failed.removeAll()
-        selectedByUser = false
-        source = .kraken
+        source = nil
+        search = ""
+        order = .movement
         direction = "Both"
         denied = false
         owner = nil
@@ -34,13 +41,11 @@ import SwiftUI
         measure("direction")
         direction = value
     }
-    private var selectedByUser = false
-    func select(_ value: DiscoverSource) {
-        selectedByUser = true
+    func select(_ value: DiscoverSource?) {
         guard value != source else { return }
         measure("exchange")
         source = value
-        if visible { idle[value]?.cancel() }
+        if visible, let value { idle[value]?.cancel() }
     }
 
     func run(token: String, generation: UInt64, active: Bool, publicOnly: Bool) async {
@@ -97,13 +102,9 @@ import SwiftUI
                 }
                 fflush(nil)
                 #endif
-                if provider == source { objectWillChange.send() }
+                if source == nil || provider == source { objectWillChange.send() }
                 snapshots[provider] = value
                 if failed.contains(provider) { failed.remove(provider) }
-                if !selectedByUser && changed > 0 &&
-                    (snapshots[source].map { $0.up.isEmpty && $0.down.isEmpty && $0.flat.isEmpty } ?? true) {
-                    source = provider
-                }
             } catch {
                 guard !Task.isCancelled, auth.isCurrentSession(generation) else { return }
                 let e = error as NSError
@@ -118,7 +119,7 @@ import SwiftUI
                     failed = Set(DiscoverSource.providers)
                     return
                 }
-                if provider == source { objectWillChange.send() }
+                if source == nil || provider == source { objectWillChange.send() }
                 if !provider.isPublicMarket || (e.domain == "APIService" && [403,404].contains(e.code)) {
                     snapshots.removeValue(forKey: provider)
                 }
@@ -161,56 +162,56 @@ struct MarketDiscoveryView: View {
     @State private var selected: MovementSnapshot.Item?
     @ObservedObject var feed: DiscoverFeed
     @ObservedObject private var session = AuthSessionCoordinator.shared
+    @State private var expanded = Set<Int>()
+    private var controls: String {
+        [feed.source?.rawValue ?? "All", feed.search, feed.order.rawValue, feed.direction].joined(separator: "|")
+    }
+
     var body: some View {
         if session.capabilityProfile?.canUseMarketDiscovery == true {
-            VStack(spacing: 12) {
-                VStack(spacing: 10) {
-                    Picker("Provider", selection: Binding(get: { feed.source }, set: { feed.select($0) })) {
-                        ForEach(DiscoverSource.providers, id: \.self) { Text($0.title).tag($0) }
-                    }
-                    #if os(macOS)
-                    .pickerStyle(.segmented)
-                    #else
-                    .pickerStyle(.menu)
-                    #endif
-                    .accessibilityIdentifier("discover-exchange")
-                    Picker("Direction", selection: Binding(get: { feed.direction }, set: { feed.chooseDirection($0) })) {
-                        ForEach(["Long","Short","Both"], id: \.self) { Text($0).tag($0) }
-                    }.pickerStyle(.segmented).accessibilityIdentifier("discover-direction")
-                }
-                .padding(.horizontal)
-                #if os(macOS)
-                if feed.owner == session.sessionGeneration, let batch = feed.snapshots[feed.source] {
-                    MovementTable(batch: batch, key: feed.source.rawValue + feed.direction,
-                                  direction: feed.direction) { selected = $0 }
-                        .padding(.horizontal)
-                } else if feed.failed.contains(feed.source) {
-                    Text("Prices unavailable").frame(maxHeight: .infinity)
-                } else { ProgressView().frame(maxHeight: .infinity) }
-                #else
-                ScrollViewReader { reader in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            Color.clear.frame(height: 1).id("discover-start")
-                            if feed.owner == session.sessionGeneration, let batch = feed.snapshots[feed.source] {
-                                if batch.up.isEmpty && batch.down.isEmpty && batch.flat.isEmpty && batch.unknown.isEmpty {
-                                    Text("Prices unavailable")
-                                }
-                                if feed.direction != "Short" { section("↑ Going Up", batch.up) }
-                                if feed.direction == "Both" { section("— Neutral", batch.flat) }
-                                if feed.direction != "Long" { section("↓ Going Down", batch.down) }
-                                if feed.direction == "Both" && !batch.unknown.isEmpty { section("", batch.unknown) }
-                            } else if feed.failed.contains(feed.source) {
-                                Text("Prices unavailable")
-                            } else { ProgressView() }
-                        }.padding(.horizontal)
-                    }
-                    .onChange(of: feed.source.rawValue + feed.direction) { _, _ in
-                        reader.scrollTo("discover-start", anchor: .top)
-                    }
-                }
-                #endif
+            let batches = feed.owner == session.sessionGeneration ? feed.catalogs : []
+            let volume = batches.contains { batch in
+                [batch.up, batch.flat, batch.down, batch.unknown].contains { $0.contains { $0.sortableVolume != nil } }
             }
+            let groups = DiscoverStrip.groups(batches, query: feed.search, order: volume ? feed.order : .movement,
+                                               direction: feed.direction)
+            VStack(spacing: 10) {
+                HStack {
+                    Picker("Exchange", selection: Binding(get: { feed.source }, set: feed.select)) {
+                        Text("All").tag(DiscoverSource?.none)
+                        ForEach(DiscoverSource.providers, id: \.self) { Text($0.title).tag(Optional($0)) }
+                    }.accessibilityIdentifier("discover-exchange")
+                    Picker("Sort", selection: Binding(get: { volume ? feed.order : .movement }, set: { feed.order = $0 })) {
+                        ForEach(DiscoverOrder.allCases.filter { volume || $0 != .volume }, id: \.self) {
+                            Text($0.rawValue).tag($0)
+                        }
+                    }.accessibilityIdentifier("discover-sort")
+                }.pickerStyle(.menu)
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Search ticker", text: $feed.search)
+                        .autocorrectionDisabled().textFieldStyle(.plain).accessibilityIdentifier("discover-search")
+                    if !feed.search.isEmpty {
+                        Button { feed.search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).accessibilityLabel("Clear search")
+                    }
+                }.padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
+                Picker("Direction", selection: Binding(get: { feed.direction }, set: feed.chooseDirection)) {
+                    ForEach(["Long","Short","Both"], id: \.self) { Text($0).tag($0) }
+                }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("discover-direction")
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        if groups.isEmpty {
+                            let failed = feed.source.map(feed.failed.contains) ?? (feed.failed.count == DiscoverSource.providers.count)
+                            if batches.isEmpty && !failed { ProgressView() }
+                            else { Text(feed.search.isEmpty ? "Prices unavailable" : "No matching ticker").foregroundStyle(.secondary) }
+                        }
+                        ForEach(groups) { group in strip(group) }
+                    }.padding(.vertical, 4)
+                }.id(controls)
+            }
+            .onChange(of: controls) { _, _ in expanded.removeAll() }
+            .padding(.horizontal)
             .navigationDestination(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })) {
                 if let selected, feed.owner == session.sessionGeneration { destination(selected) }
             }
@@ -218,32 +219,36 @@ struct MarketDiscoveryView: View {
             .padding(.top, 12)
             .onAppear { feed.visible = true }
             .onDisappear { feed.visible = false }
-            #if os(macOS)
             .frame(maxWidth: 1040)
-            #endif
             #if DEBUG
-            .background(DiscoverDraw(feed: feed, key: feed.source.rawValue + feed.direction,
-                loaded: feed.snapshots[feed.source].map { !$0.up.isEmpty || !$0.down.isEmpty || !$0.flat.isEmpty } == true))
+            .background(DiscoverDraw(feed: feed, key: controls, loaded: groups.contains { $0.id < 3 }))
             #endif
         }
     }
 
-    #if !os(macOS)
-    private func section(_ title: String, _ items: [MovementSnapshot.Item]) -> some View {
-        Group {
-            if !title.isEmpty {
-                Text(title).font(.headline).foregroundStyle(.secondary).padding(.top, 16).padding(.bottom, 6)
+    private func strip(_ group: DiscoverStrip) -> some View {
+        let tint: Color = group.id == 0 ? .green : group.id == 2 ? .red : .secondary
+        let full = expanded.contains(group.id)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(group.title).font(.headline).foregroundStyle(tint)
+                Spacer()
+                if !full && group.rows.count > 10 {
+                    Button("View All (\(group.rows.count))") { expanded.insert(group.id) }
+                        .buttonStyle(.borderless)
+                }
             }
-            if items.isEmpty { Text("—").foregroundStyle(.secondary) }
-            ForEach(items) { item in
-                Button { selected = item } label: { MovementLabel(item: item) }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("discover-" + item.id)
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 8) {
+                    ForEach(group.rows.prefix(full ? group.rows.count : 10)) { item in
+                        Button { selected = item } label: {
+                            DiscoverTile(item: item, tint: tint, volume: feed.order == .volume)
+                        }.buttonStyle(.plain).accessibilityIdentifier("discover-" + item.id)
+                    }
+                }.padding(.bottom, 6)
             }
         }
     }
-
-    #endif
 
     @ViewBuilder private func destination(_ item: MovementSnapshot.Item) -> some View {
         let q = item.quote
@@ -269,36 +274,6 @@ struct MarketDiscoveryView: View {
         }
     }
 }
-
-#if !os(macOS)
-private struct MovementLabel: View {
-    let item: MovementSnapshot.Item
-    var body: some View {
-        let q = item.quote
-        HStack {
-            Text(q.symbol).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
-            Spacer()
-            TimelineView(.explicit([Date(), Date(timeIntervalSince1970: q.expires ?? 0)].sorted())) { clock in
-                VStack(alignment: .trailing) {
-                    if let price = q.price {
-                        Text(price.formatted(.number.precision(.significantDigits(2...10))) + " " + q.currency)
-                        if let note = item.freshness(max(Date(), clock.date)) { Text(note).font(.caption2).foregroundStyle(.secondary) }
-                    } else { Text("—") }
-                }
-            }
-            if let pct = q.changePct, q.price != nil {
-                Text((pct > 0 ? "+" : "") + pct.formatted(.number.precision(.significantDigits(1...4))) + "%")
-                    .foregroundStyle(pct > 0 ? Color.green : pct < 0 ? .red : .secondary)
-                    .frame(minWidth: 65, alignment: .trailing)
-            } else { Text("—").frame(minWidth: 65, alignment: .trailing) }
-        }.monospacedDigit()
-        .frame(minHeight: 44)
-        .overlay(alignment: .bottom) { Divider() }
-        .contentShape(Rectangle())
-    }
-}
-
-#endif
 
 #if DEBUG
 /// Measure a populated native draw without recording account or instrument data.
@@ -355,143 +330,42 @@ private extension DiscoverFeed {
 }
 #endif
 
-#if os(macOS)
-private struct MovementTable: NSViewRepresentable {
-    typealias Item = MovementSnapshot.Item
-    let batch: MovementSnapshot
-    let key: String
-    let direction: String
-    let open: (Item) -> Void
-
-    func makeCoordinator() -> Rows { Rows() }
-    func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
-        let table = NSTableView()
-        let column = NSTableColumn(identifier: .init("movement"))
-        column.resizingMask = .autoresizingMask
-        table.addTableColumn(column)
-        table.headerView = nil
-        table.backgroundColor = .clear
-        table.rowHeight = 44
-        table.selectionHighlightStyle = .none
-        table.allowsEmptySelection = true
-        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
-        table.delegate = context.coordinator
-        table.dataSource = context.coordinator
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
-        scroll.documentView = table
-        return scroll
-    }
-    func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let table = scroll.documentView as? NSTableView else { return }
-        let rows = context.coordinator
-        rows.open = open
-        rows.data.removeAll(keepingCapacity: true)
-        func append(_ title: String, _ items: [Item]) {
-            if !title.isEmpty { rows.data.append((title,nil)) }
-            for item in items { rows.data.append(("",item)) }
-        }
-        if batch.up.isEmpty && batch.down.isEmpty && batch.flat.isEmpty && batch.unknown.isEmpty {
-            append("Prices unavailable", [])
-        } else {
-            if direction != "Short" { append("↑ Going Up", batch.up) }
-            if direction == "Both" { append("— Neutral", batch.flat) }
-            if direction != "Long" { append("↓ Going Down", batch.down) }
-            if direction == "Both" { append("", batch.unknown) }
-        }
-        table.reloadData()
-        if rows.key != key {
-            rows.key = key
-            table.scrollRowToVisible(0)
-        }
-    }
-
-    @MainActor final class Rows: NSObject, NSTableViewDataSource, NSTableViewDelegate {
-        var data = [(String, Item?)]()
-        var key = ""
-        var open: ((Item) -> Void)?
-        func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
-        func numberOfRows(in tableView: NSTableView) -> Int { data.count }
-        func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-            let (title,item) = data[row]
-            guard let item else {
-                let header = NSTextField(labelWithString: title)
-                header.font = .preferredFont(forTextStyle: .headline)
-                header.textColor = .secondaryLabelColor
-                return header
-            }
-            let ident = NSUserInterfaceItemIdentifier("quote")
-            let cell = tableView.makeView(withIdentifier: ident, owner: nil) as? Cell ?? Cell()
-            cell.identifier = ident
-            cell.configure(item) { [weak self] in self?.open?(item) }
-            return cell
-        }
-    }
-
-    @MainActor final class Cell: NSView {
-        private let ticker = NSTextField(labelWithString: "")
-        private let price = NSTextField(labelWithString: "")
-        private let movement = NSTextField(labelWithString: "")
-        private let button = NSButton()
-        private var expiry: Task<Void, Never>?
-        private var open: (() -> Void)?
-        @objc private func activate() { open?() }
-        init() {
-            super.init(frame: .zero)
-            for field in [ticker,price,movement] {
-                addSubview(field)
-                field.setAccessibilityElement(false)
-                field.lineBreakMode = .byTruncatingTail
-                field.alignment = field === ticker ? .left : .right
-                field.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize,
-                    weight: field === ticker ? .semibold : .regular)
-            }
-            button.title = ""
-            button.isBordered = false
-            button.target = self
-            button.action = #selector(activate)
-            addSubview(button)
-        }
-        required init?(coder: NSCoder) { nil }
-        override func layout() {
-            super.layout()
-            let w = bounds.width
-            ticker.frame = CGRect(x: 0, y: 12, width: w * 0.33, height: 20)
-            price.frame = CGRect(x: w * 0.33, y: 12, width: max(0,w * 0.67 - 100), height: 20)
-            movement.frame = CGRect(x: w - 96, y: 12, width: 96, height: 20)
-            button.frame = bounds
-        }
-        func configure(_ item: Item, action: @escaping () -> Void) {
-            expiry?.cancel()
-            open = action
-            let q = item.quote
-            ticker.stringValue = q.symbol
-            button.setAccessibilityIdentifier("discover-" + item.id)
-            if let n = q.changePct, q.price != nil {
-                movement.stringValue = (n > 0 ? "+" : "") + n.formatted(.number.precision(.significantDigits(1...4))) + "%"
-                movement.textColor = n > 0 ? .systemGreen : n < 0 ? .systemRed : .secondaryLabelColor
-            } else {
-                movement.stringValue = "—"
-                movement.textColor = .secondaryLabelColor
-            }
-            refresh(item)
-            if let end = q.expires {
-                let delay = end - Date().timeIntervalSince1970
-                if delay > 0 && delay < 86400 {
-                    expiry = Task { [weak self] in
-                        do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-                        self?.refresh(item)
+private struct DiscoverTile: View {
+    let item: MovementSnapshot.Item
+    let tint: Color
+    let volume: Bool
+    var body: some View {
+        let q = item.quote
+        let venue = DiscoverSource(rawValue: q.provider)?.title ?? q.provider
+        VStack(alignment: .leading, spacing: 4) {
+            Text(q.symbol).font(.headline)
+            HStack(spacing: 8) {
+                Text(q.price.map { $0.formatted(.number.precision(.significantDigits(2...9))) + " " + q.currency } ?? "—")
+                    .foregroundStyle(.yellow)
+                if let n = q.changePct, q.price != nil {
+                    Text((n > 0 ? "+" : "") + n.formatted(.number.precision(.significantDigits(1...4))) + "%")
+                        .foregroundStyle(tint).bold()
+                }
+            }.monospacedDigit()
+            HStack(spacing: 4) {
+                Text(venue + " · " + q.product)
+                if q.price != nil {
+                    TimelineView(.explicit([Date(), Date(timeIntervalSince1970: q.expires ?? 0)].sorted())) { clock in
+                        if let note = item.freshness(max(Date(), clock.date)) {
+                            if note == "Time unknown" {
+                                Image(systemName: "clock.badge.questionmark").accessibilityLabel("Trade time unknown")
+                            } else { Text("· " + note) }
+                        }
                     }
                 }
+            }.font(.caption).foregroundStyle(.secondary)
+            if volume, let value = item.sortableVolume {
+                Text(value.formatted(.number.notation(.compactName)) + " " + (q.volumeUnit ?? "") + " · " + (q.volumeWindow ?? ""))
+                    .font(.caption).foregroundStyle(.secondary)
             }
-        }
-        private func refresh(_ item: Item) {
-            let q = item.quote
-            let amount = q.price.map { $0.formatted(.number.precision(.significantDigits(2...10))) + " " + q.currency } ?? "—"
-            price.stringValue = amount + (item.freshness(Date()).map { " · " + $0 } ?? "")
-            button.setAccessibilityLabel([q.symbol, price.stringValue, movement.stringValue].joined(separator: ", "))
-        }
+        }.lineLimit(1).fixedSize().frame(minWidth: 140, alignment: .leading)
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+        .contentShape(Rectangle())
     }
 }
-#endif
