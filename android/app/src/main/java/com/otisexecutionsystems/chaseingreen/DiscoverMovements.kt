@@ -1,0 +1,127 @@
+package com.otisexecutionsystems.chaseingreen
+
+import java.time.Instant
+import java.util.Locale
+
+internal enum class Movement(val title: String, val arrow: String) {
+    UP("Going Up", "↑"), FLAT("Neutral", "→"), DOWN("Going Down", "↓")
+}
+
+// Only signed change fields from the market response. Never use a trade bias or a rank.
+internal fun ScanRow.movement(): Movement? {
+    val change = momentum?.takeIf { it.isFinite() } ?: return null
+    return when {
+        change > 0 -> Movement.UP
+        change < 0 -> Movement.DOWN
+        else -> Movement.FLAT
+    }
+}
+
+internal fun ScanRow.reference() = when {
+    basis == "previous_observation" -> "From previous observation"
+    provider == "kraken" && product == "spot" -> "From UTC open"
+    basis == "24h" -> "24h"
+    provider == "yahoo" && asset == "STOCK" -> "From last close"
+    else -> "Provider change"
+}
+
+internal fun ScanRow.percentLabel(): String {
+    val value = momentum?.takeIf { it.isFinite() } ?: return "—"
+    if (value == 0.0) return "0.00%"
+    val sign = if (value > 0) "+" else "−"
+    val magnitude = kotlin.math.abs(value)
+    return sign + if (magnitude < 0.01) "<0.01%" else String.format(Locale.US, "%.2f%%", magnitude)
+}
+
+// NumberFormat is mutable and expensive to construct on the first visible frame.
+private val usdFormatter = ThreadLocal.withInitial { java.text.NumberFormat.getCurrencyInstance(Locale.US) }
+
+internal fun ScanRow.usdLabel(): String = requireNotNull(usdFormatter.get()).apply {
+    maximumFractionDigits = if (price >= 1) 2 else 10
+}.format(price).let { if (it == "$0.00" && price > 0) "<$0.0000000001" else it }
+
+internal fun ScanRow.category() = when (asset) {
+    "STOCK" -> "Stocks"
+    "FUTURE" -> "Futures"
+    "CRYPTO" -> if (product == "perpetual") "Perpetuals" else "Crypto"
+    "ETF" -> "ETFs"
+    "FX" -> "FX"
+    else -> asset?.lowercase()?.replaceFirstChar(Char::uppercase) ?: "Other"
+}
+
+internal fun movementRows(rows: List<ScanRow>, now: Instant) = rows.filter {
+    it.current(now) && it.price.isFinite() && it.price > 0 && !it.provider.isNullOrBlank()
+}
+
+internal enum class DiscoverSort { Movement, Volume, Price, Ticker }
+
+internal fun sortedGroups(rows: List<ScanRow>, sort: DiscoverSort): Map<Movement?, List<ScanRow>> {
+    val groups = rows.groupByTo(linkedMapOf()) { it.movement() }
+    groups.forEach { (group, values) ->
+        values.sortWith { a, b ->
+            val primary = when (sort) {
+                DiscoverSort.Movement -> when (group) {
+                    Movement.UP -> b.momentum!!.compareTo(a.momentum!!)
+                    Movement.DOWN -> a.momentum!!.compareTo(b.momentum!!)
+                    else -> 0
+                }
+                DiscoverSort.Volume -> compareValues(b.volume, a.volume)
+                DiscoverSort.Price -> b.price.compareTo(a.price)
+                DiscoverSort.Ticker -> 0
+            }
+            if (primary != 0) primary else {
+                val ticker = a.symbol.compareTo(b.symbol, ignoreCase = true)
+                if (ticker != 0) ticker else a.identity.compareTo(b.identity)
+            }
+        }
+    }
+    return groups
+}
+
+internal fun tickerMatch(query: String, symbol: String, native: String) =
+    query.isEmpty() || symbol.contains(query, true) || (native != symbol && native.contains(query, true))
+
+// Continuous spot only. Never bridge a session boundary by guessing exchange hours.
+// Keep the previous authorized midpoint for at most the server's 300-second comparison window.
+internal class SpotReferences {
+    private var previous = emptyMap<String, ScanRow>()
+
+    fun apply(catalog: MovementCatalog, now: Instant): List<ScanRow> {
+        val next = mutableMapOf<String, ScanRow>()
+        fun prior(item: MovementInstrument) = previous[item.identity]?.takeIf {
+            it.instrument() == item.copy(volume = null) && it.observed <= now && it.observed.plusSeconds(300) >= now
+        }
+        catalog.unpriced.forEach { item -> prior(item)?.let { next[item.identity] = it } }
+        val result = catalog.prices.map { row ->
+            if (row.provider != "robinhood" || row.product != "spot" || !row.midpoint ||
+                row.movementAccount == null || row.movementConnection == null || !row.current(now)) return@map row
+            val old = prior(row.instrument())?.takeIf { it.receiptOnly == row.receiptOnly }
+            val updated = when {
+                row.momentum != null || old == null -> row
+                old.observed == row.observed && old.price == row.price ->
+                    row.copy(momentum = old.momentum, basis = old.basis)
+                old.observed < row.observed -> row.copy(
+                    momentum = ((row.price / old.price - 1) * 100).takeIf { it.isFinite() },
+                    basis = "previous_observation")
+                else -> row
+            }
+            next[row.identity] = if (old != null && old.observed > row.observed) old else updated
+            updated
+        }
+        previous = next
+        return result
+    }
+}
+
+// Immutable permutations of a single authorized snapshot. Expiration only removes
+// prices from these groups. The listing remains in the unpriced strip.
+internal class DiscoverIndex(private val snapshot: List<List<ScanRow>>, orders: List<DiscoverSort>) {
+    private val groups = snapshot.flatten().let { rows ->
+        orders.associateWith { sortedGroups(rows, it) }
+    }
+
+    fun select(current: List<List<ScanRow>>, sort: DiscoverSort): Map<Movement?, List<ScanRow>>? {
+        if (current.size != snapshot.size || current.indices.any { current[it] !== snapshot[it] }) return null
+        return groups[sort]
+    }
+}
