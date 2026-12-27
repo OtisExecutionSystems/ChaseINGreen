@@ -1443,6 +1443,18 @@ final class APIService {
         print("⬅️ Status code = \(httpResponse.statusCode)")
 
         guard (200...299).contains(httpResponse.statusCode) else {
+            #if DEBUG
+            // Only record allowlisted categories and no server or customer text.
+            if httpResponse.statusCode == 503 {
+                let detail = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["detail"] as? String
+                let busy = detail == "Service busy. Check transaction status before resubmitting."
+                let feed = httpResponse.url?.path.hasSuffix("/market/movements") == true
+                let retry = httpResponse.value(forHTTPHeaderField: "Retry-After") == "5"
+                let market = detail == "Market source unavailable"
+                print("[Navigation] count=80 statusCode=503 included=\(feed ? 1 : 0) priced=\(busy ? 1 : 0) excluded=\(retry ? 1 : 0) unpriced=\(market ? 1 : 0) elapsedMs=0")
+                fflush(nil)
+            }
+            #endif
             let safeError = extractSafeServerError(from: data)
             let message = safeError?.readableMessage
                 ?? "Server returned status code \(httpResponse.statusCode)"
