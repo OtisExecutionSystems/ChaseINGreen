@@ -591,6 +591,16 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         metrics = api.productMetrics(token,window)
     }
 
+    suspend fun <T> adminEvidence(read: suspend (ChaseApi,String) -> T): T {
+        val owner = customer?.userId ?: throw AccessDenied()
+        val token = credentials?.awaitCredentials()?.accessToken ?: throw Unauthorized()
+        fun allowed() = customer?.userId == owner && customer?.isAdmin == true && customer?.isBanned == false
+        if (!allowed() || !ownerToken(token,owner)) throw AccessDenied()
+        val result = read(api,token)
+        if (!allowed()) throw AccessDenied()
+        return result
+    }
+
     private fun adminAction(action: suspend (String) -> Unit) = run {
         val owner = customer?.userId ?: throw AccessDenied()
         val token = credentials?.awaitCredentials()?.accessToken ?: throw Unauthorized()

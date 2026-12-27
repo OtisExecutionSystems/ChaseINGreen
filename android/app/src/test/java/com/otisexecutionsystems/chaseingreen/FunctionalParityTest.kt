@@ -40,4 +40,21 @@ class FunctionalParityTest {
         assertTrue(result.getValue("Coverage").contains("Partial sample: true"))
         assertEquals(listOf("Dau: unknown","Wau: 0"),result["Overview"])
     }
+
+    @Test fun registryRequiresStoppedAndBoundReadOnlyEvidence() {
+        val id = java.util.UUID.randomUUID()
+        val link = java.util.UUID.randomUUID()
+        val data = org.json.JSONObject("""{"schema":"oes.owner.registry.v1","mode":"STOPPED","execution_authorized":false,
+          "connections":[{"id":"$link","execution_authorized":false}],
+          "accounts":[{"id":"$id","connection_id":"$link","broker":"sample","execution_authorized":false}]}""")
+        val selected = decodeRegistry(data,null).rows.single()
+        val evidence = org.json.JSONObject("""{"account_id":"$id","connection_id":"$link","source":"RETAINED_ONLY"}""")
+        data.put("retained_evidence",evidence)
+        assertTrue(decodeRegistry(data,selected).details.isNotEmpty())
+        assertThrows(IllegalArgumentException::class.java) { decodeRegistry(data,null) }
+        evidence.put("connection_id",id.toString())
+        assertThrows(IllegalArgumentException::class.java) { decodeRegistry(data,selected) }
+        data.put("execution_authorized",true)
+        assertThrows(IllegalArgumentException::class.java) { decodeRegistry(data,selected) }
+    }
 }

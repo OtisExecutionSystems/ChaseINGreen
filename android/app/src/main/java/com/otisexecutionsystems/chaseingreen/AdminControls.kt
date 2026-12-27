@@ -51,6 +51,14 @@ internal fun CustomerDirectory(model: ChaseModel) {
                     Text(row.email)
                     Text("Effective plan: " + row.effective)
                     Text(row.activity)
+                    if (!confirm) {
+                        Text(row.provenance)
+                        var history by remember(row) { mutableStateOf(false) }
+                        TextButton({ history = !history }) { Text(if (history) "Hide history" else "Access history") }
+                        if (history) EvidenceRead(row) {
+                            model.adminEvidence { api, token -> api.accessHistory(token,row) }
+                        }
+                    }
                     if (confirm) changes.forEach { (key,value) ->
                         Text(key.replace('_',' ') + " → " + value.ifBlank { "Clear" })
                     } else {
@@ -85,6 +93,7 @@ internal fun CustomerDirectory(model: ChaseModel) {
 @Composable
 internal fun OperationsDetails(model: ChaseModel) {
     Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        RegistrySelector(model)
         model.autoTraderSnapshot?.let { state ->
             Text("Last cycle: " + (state.cycle ?: "unknown"))
             Text("Last decision: " + (state.decision ?: "unknown"))
@@ -152,4 +161,54 @@ internal fun ProductMetrics(model: ChaseModel) {
                 }
             }
         })
+}
+
+private suspend fun <T> fetchEvidence(onFailure: (String) -> Unit, read: suspend () -> T): T? {
+    return try { read() }
+    catch (e: kotlinx.coroutines.CancellationException) { throw e }
+    catch (e: Exception) {
+        onFailure(when (e) {
+            is AccessDenied -> "Access denied."
+            is Unauthorized -> "Session expired. Refresh access."
+            is ApiStatus -> "Evidence unavailable (HTTP ${e.code})."
+            is java.io.IOException -> "Connection interrupted."
+            else -> "Evidence could not be verified."
+        })
+        null
+    }
+}
+
+@Composable
+private fun EvidenceRead(identity: Any, load: suspend () -> List<String>) {
+    var lines by remember(identity) { mutableStateOf(listOf("Loading…")) }
+    LaunchedEffect(identity) {
+        fetchEvidence({ lines = listOf(it) },load)?.let { lines = it }
+    }
+    lines.forEach { Text(it) }
+}
+
+@Composable
+private fun RegistrySelector(model: ChaseModel) {
+    var refresh by remember { mutableIntStateOf(0) }
+    var selected by remember(refresh) { mutableStateOf<RegistryRow?>(null) }
+    var rows by remember(refresh) { mutableStateOf<List<RegistryRow>?>(null) }
+    var status by remember(refresh) { mutableStateOf("Loading…") }
+    TextButton({ refresh++ }) { Text(if (refresh == 0) "Select monitoring account" else "Refresh monitoring accounts") }
+    if (refresh == 0) return
+    LaunchedEffect(refresh) {
+        val registry = fetchEvidence({ status = it }) { model.adminEvidence { api,token -> api.registry(token,null) } }
+        if (registry != null) {
+            rows = registry.rows
+            status = if (registry.rows.isEmpty()) "No monitoring accounts returned." else "Stopped · retained evidence only"
+        }
+    }
+    Text(status)
+    rows?.forEach { row ->
+        FilterChip(selected == row, { selected = if (selected == row) null else row }, {
+            Text(listOfNotNull(row.broker,row.mode,row.suffix?.let { "•••$it" },row.participation).joinToString(" · "))
+        }, enabled = row.link != null)
+        if (selected == row) EvidenceRead(row) {
+            model.adminEvidence { api,token -> api.registry(token,row).details }
+        }
+    }
 }

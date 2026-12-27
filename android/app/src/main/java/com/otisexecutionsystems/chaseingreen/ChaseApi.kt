@@ -437,6 +437,22 @@ internal class ChaseApi {
         return metricSections(data)
     }
 
+    suspend fun accessHistory(token: String, record: AdminRecord): List<String> {
+        val id = java.util.UUID.fromString(record.id)
+        val data = JSONObject(get("/admin/users/$id/access-history",token))
+        fun describe(value: JSONObject) = "Override " + (value.text("override") ?: "automatic") +
+            " · Secret " + value.getBoolean("secret") + " · Banned " + value.getBoolean("banned")
+        return listOf(data.getString("retention")) + data.getJSONArray("events").objects().map {
+            val change = it.getJSONObject("changes")
+            it.getString("at") + "\n" + describe(change.getJSONObject("before")) + "\n→ " + describe(change.getJSONObject("after"))
+        }.ifEmpty { listOf("No retained changes.") }
+    }
+
+    suspend fun registry(token: String, selected: RegistryRow?): RegistryResult {
+        val query = selected?.let { "?account_id=${it.id}&connection_id=${requireNotNull(it.link)}" }.orEmpty()
+        return decodeRegistry(JSONObject(get("/admin/auto-trader/account-registry$query",token)),selected)
+    }
+
     suspend fun customers(token: String) = JSONArray(get("/admin/users", token)).objects().map(::adminRecord)
 
     suspend fun editCustomer(token: String, record: AdminRecord, changes: Map<String,String>) {
@@ -922,7 +938,7 @@ private fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 internal data class WatchPreference(val id: String, val label: String, val enabled: Boolean, val priority: Int)
 internal data class EventPage(val rows: List<String>, val cursor: String?)
 internal data class AdminRecord(val id: String, val subject: String, val email: String, val effective: String,
-    val fields: Map<String,String>, val activity: String, val goldMember: Boolean?)
+    val fields: Map<String,String>, val activity: String, val goldMember: Boolean?, val provenance: String)
 
 internal val profileFields = mapOf("alias" to "Alias", "tester_group" to "Tester group",
     "app_version_label" to "Version label", "notes" to "Notes")
@@ -935,7 +951,11 @@ internal fun adminRecord(row: JSONObject): AdminRecord {
         if (row.isNull("email")) "No email" else row.getString("email"),row.getString("plan"),fields,
         "Logins: " + (row.opt("login_count") as? Number ?: "unknown") +
             " · Active in 24h: " + (row.opt("recently_active") as? Boolean ?: "unknown"),
-        row.optJSONObject("membership_reporting")?.opt("gold_member") as? Boolean)
+        row.optJSONObject("membership_reporting")?.opt("gold_member") as? Boolean,
+        listOf("created_at","entitlement_source","apple_subscription_environment","apple_subscription_verification_status",
+            "apple_subscription_verified_at","apple_subscription_expires_at").joinToString("\n") {
+            it.replace('_',' ') + ": " + (row.text(it) ?: "unknown")
+        })
 }
 internal fun customerPatch(changes: Map<String,String>): JSONObject {
     require(changes.isNotEmpty())
@@ -984,4 +1004,43 @@ internal fun metricSections(data: JSONObject): Map<String,List<String>> {
         }
         data.optJSONArray("limitations")?.let { list -> put("Limitations",List(list.length()) { list.getString(it) }) }
     }
+}
+
+internal data class RegistryRow(val id: java.util.UUID, val link: java.util.UUID?, val broker: String,
+    val suffix: String?, val mode: String?, val participation: String?)
+internal data class RegistryResult(val rows: List<RegistryRow>, val details: List<String>)
+internal fun decodeRegistry(data: JSONObject, selected: RegistryRow?): RegistryResult {
+    fun JSONObject.verify() = require(opt("execution_authorized") == false)
+    fun JSONObject.id(key: String) = java.util.UUID.fromString(getString(key))
+    data.verify()
+    require(data.getString("schema") == "oes.owner.registry.v1" && data.getString("mode") == "STOPPED")
+    val links = data.getJSONArray("connections").objects().map { it.verify(); it.id("id") }
+    require(links.size == links.distinct().size)
+    val rows = data.getJSONArray("accounts").objects().map {
+        it.verify()
+        val link = if (it.isNull("connection_id")) null else it.id("connection_id")
+        require(link == null || link in links)
+        require(it.text("suffix").orEmpty().length <= 3)
+        RegistryRow(it.id("id"),link,it.getString("broker"),it.text("suffix"),it.text("mode"),it.text("participation"))
+    }
+    require(rows.distinctBy { it.id }.size == rows.size)
+    if (selected == null) {
+        require(data.isNull("retained_evidence"))
+        return RegistryResult(rows,emptyList())
+    }
+    val evidence = data.getJSONObject("retained_evidence")
+    require(selected in rows && evidence.getString("source") == "RETAINED_ONLY" &&
+        evidence.id("account_id") == selected.id && evidence.id("connection_id") == selected.link)
+    val info = listOf("provider_at","received_at","orders_at","stale","positions","pending_orders").map {
+        it.replace('_',' ') + ": " + if (evidence.isNull(it)) "unknown" else evidence.get(it).toString()
+    }
+    val holdings = if (evidence.isNull("inventory")) emptyList() else evidence.getJSONArray("inventory").objects().map {
+        it.verify()
+        val actions = it.getJSONObject("actions")
+        val labels = setOf("HOLD","ADD","REDUCE","EXIT","PROTECT")
+        require(actions.keys().asSequence().toSet() == labels && labels.all { key -> !actions.text(key).isNullOrBlank() })
+        it.getString("asset") + " · " + it.getString("pricing") + " · " + it.getString("permission") +
+            " · available " + (it.text("available") ?: "unknown")
+    }
+    return RegistryResult(rows, info + holdings)
 }
