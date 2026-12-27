@@ -204,7 +204,8 @@ internal fun ScanRow.matchesSide(side: String) = when (side) {
 
 internal data class MovementInstrument(
     val provider: String, val native: String, val symbol: String, val product: String,
-    val currency: String, val movementAccount: String?, val movementConnection: String?
+    val currency: String, val movementAccount: String?, val movementConnection: String?,
+    val volume: Double? = null
 ) {
     val identity = listOf(provider, native, product, currency).joinToString("\u001f")
 }
@@ -241,7 +242,8 @@ internal fun decodeMovements(body: org.json.JSONObject, provider: String, now: I
             if (provider == "ibkr") require(native.all { it in '0'..'9' })
             if (provider == "coinbase" || provider == "robinhood") require(product == "spot")
             if (provider == "kraken") require(product == "spot" && currency == "USD")
-            val listing = MovementInstrument(provider, native, field("symbol"), product, currency, account, connection)
+            val volume = item.optString("volume").toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
+            val listing = MovementInstrument(provider, native, field("symbol"), product, currency, account, connection, volume)
             if (!seen.add(listing.identity)) duplicates.add(listing.identity)
             // A valid listing survives a missing, malformed, future or stale quote.
             unpriced.add(listing)
@@ -263,7 +265,7 @@ internal fun decodeMovements(body: org.json.JSONObject, provider: String, now: I
                 basis = item.opt("basis") as? String,
                 midpoint = item.opt("delivery") == "midpoint",
                 identity = listing.identity,
-                volume = item.optString("volume").toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 },
+                volume = volume,
                 receiptOnly = receiptOnly, received = Instant.ofEpochMilli((received * 1000).toLong()))
             unpriced.removeAt(unpriced.lastIndex)
         }

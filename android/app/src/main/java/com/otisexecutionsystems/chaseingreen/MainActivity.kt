@@ -2392,14 +2392,17 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
     var sort by androidx.compose.runtime.saveable.rememberSaveable(owner) { mutableStateOf(DiscoverSort.Movement) }
     var search by androidx.compose.runtime.saveable.rememberSaveable(owner) { mutableStateOf("") }
     val query = search.trim()
+    val controls = remember(provider, query, sort) { Triple(provider, query, sort) }
     val ordered = remember(live, sort) { sortedGroups(live, sort) }
     val groups = remember(ordered, query) {
         if (query.isEmpty()) ordered else ordered.mapValues { (_, rows) ->
             rows.filter { tickerMatch(query, it.symbol, it.native) }
         }
     }
-    val alphabetical = remember(listings) {
-        listings.sortedWith(compareBy<MovementInstrument, String>(String.CASE_INSENSITIVE_ORDER) { it.symbol }.thenBy { it.identity })
+    val alphabetical = remember(listings, sort == DiscoverSort.Volume) {
+        val ticker = compareBy<MovementInstrument, String>(String.CASE_INSENSITIVE_ORDER) { it.symbol }.thenBy { it.identity }
+        listings.sortedWith(if (sort == DiscoverSort.Volume)
+            compareByDescending<MovementInstrument> { it.volume }.then(ticker) else ticker)
     }
     val unpriced = remember(alphabetical, query) {
         if (query.isEmpty()) alphabetical else alphabetical.filter { tickerMatch(query, it.symbol, it.native) }
@@ -2484,38 +2487,32 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                 Text(group.arrow + "  " + group.title, color = tint, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 if (rows.isEmpty()) Text(if (loading) "…" else "No movements", color = Color.LightGray,
                     modifier = Modifier.padding(vertical = 8.dp))
-                else key(provider, query, sort) {
-                    DiscoverStrip(rows, { it.identity }) { row ->
-                        MovementTile(row, tint, { trade(row) }) { record(true) }
-                    }
+                else DiscoverStrip(rows, controls, { it.identity }) { row ->
+                    MovementTile(row, tint, { trade(row) }) { record(true) }
                 }
             }
         }
         val unknown = groups[null].orEmpty()
         if (unknown.isNotEmpty()) item(key = "unknown") {
             Text("Movement unavailable", color = SoftGold)
-            key(provider, query, sort) {
-                DiscoverStrip(unknown, { it.identity }) { row ->
-                    MovementTile(row, SoftGold, { trade(row) }) { record(false) }
-                }
+            DiscoverStrip(unknown, controls, { it.identity }) { row ->
+                MovementTile(row, SoftGold, { trade(row) }) { record(false) }
             }
         }
         if (unpriced.isNotEmpty()) item(key = "unpriced") {
             Text("Price unavailable", color = Color.LightGray)
-            key(provider, query, sort) {
-                DiscoverStrip(unpriced, { it.identity }) { listing ->
-                    TextButton(onClick = {
-                        val cached = model.unpricedCache[listing.provider]
-                        val expired = model.movementCache[listing.provider].orEmpty().any {
-                            it.expires <= Instant.now() && it.instrument() == listing
-                        }
-                        if (cached != null && Instant.now() < cached.first && (listing in cached.second || expired) &&
-                            ChaseAccessPolicy.discovery(model.customer)) {
-                            model.movementTicket = listing
-                            navigate(ChaseDestination.NEW_TRADE)
-                        }
-                    }) { Text("${listing.symbol} · — · ${marketSource(listing.provider)} · ${listing.product}") }
-                }
+            DiscoverStrip(unpriced, controls, { it.identity }) { listing ->
+                TextButton(onClick = {
+                    val cached = model.unpricedCache[listing.provider]
+                    val expired = model.movementCache[listing.provider].orEmpty().any {
+                        it.expires <= Instant.now() && it.instrument() == listing
+                    }
+                    if (cached != null && Instant.now() < cached.first && (listing in cached.second || expired) &&
+                        ChaseAccessPolicy.discovery(model.customer)) {
+                        model.movementTicket = listing.copy(volume = null)
+                        navigate(ChaseDestination.NEW_TRADE)
+                    }
+                }) { Text("${listing.symbol} · — · ${marketSource(listing.provider)} · ${listing.product}") }
             }
         }
         if (!loading && live.isEmpty()) item {
@@ -2525,9 +2522,20 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
 }
 
 @Composable
-private fun <T> DiscoverStrip(rows: List<T>, identity: (T) -> String, tile: @Composable (T) -> Unit) {
-    var expanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
+private fun <T> DiscoverStrip(rows: List<T>, controls: Triple<String, String, DiscoverSort>,
+    identity: (T) -> String, tile: @Composable (T) -> Unit) {
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable(controls) { mutableStateOf(false) }
+    // Keep the lazy layout and its reusable slots across control changes.
+    // Background updates retain the first visible identity and its pixel offset.
+    val state = androidx.compose.foundation.lazy.rememberLazyListState()
+    var previous by remember { mutableStateOf(controls) }
+    LaunchedEffect(controls) {
+        if (previous != controls) {
+            previous = controls
+            state.scrollToItem(0)
+        }
+    }
+    LazyRow(state = state, horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
         items(if (expanded) rows else rows.take(10), key = identity) { tile(it) }
         if (!expanded && rows.size > 10) item {
             TextButton(onClick = { expanded = true }) { Text("View All (${rows.size})") }
@@ -2535,13 +2543,16 @@ private fun <T> DiscoverStrip(rows: List<T>, identity: (T) -> String, tile: @Com
     }
 }
 
+private val movementTime = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
+
 @Composable
 private fun MovementTile(row: ScanRow, tint: Color, open: () -> Unit, firstDraw: (() -> Unit)?) {
     val view = androidx.compose.ui.platform.LocalView.current
     val price = remember(row.price, row.currency) { row.priceLabel() }
     val percent = remember(row.momentum) { row.percentLabel() }
-    val time = remember(row.observed) { java.time.format.DateTimeFormatter.ofPattern("HH:mm")
-        .withZone(java.time.ZoneId.systemDefault()).format(row.observed) }
+    val time = remember(row.observed, row.receiptOnly) {
+        if (row.receiptOnly) "" else movementTime.format(row.observed.atZone(java.time.ZoneId.systemDefault()))
+    }
     val timing = if (row.receiptOnly) "Trade time unknown" else when (row.delivery) {
         "delayed" -> "Delayed · $time"
         "informational" -> "Ref · $time"

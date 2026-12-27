@@ -86,7 +86,7 @@ internal class SpotReferences {
     fun apply(catalog: MovementCatalog, now: Instant): List<ScanRow> {
         val next = mutableMapOf<String, ScanRow>()
         fun prior(item: MovementInstrument) = previous[item.identity]?.takeIf {
-            it.instrument() == item && it.observed <= now && it.observed.plusSeconds(300) >= now
+            it.instrument() == item.copy(volume = null) && it.observed <= now && it.observed.plusSeconds(300) >= now
         }
         catalog.unpriced.forEach { item -> prior(item)?.let { next[item.identity] = it } }
         val result = catalog.prices.map { row ->
