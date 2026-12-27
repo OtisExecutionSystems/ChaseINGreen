@@ -453,6 +453,36 @@ internal class ChaseApi {
         return decodeRegistry(JSONObject(get("/admin/auto-trader/account-registry$query",token)),selected)
     }
 
+    suspend fun adminReview(token: String, section: ReviewSection, cursor: String? = null): ReviewPage {
+        require(cursor == null || section == ReviewSection.ACTIVITY)
+        val query = if (cursor == null) "" else "?cursor=" + java.net.URLEncoder.encode(cursor,"UTF-8")
+        val raw = get(section.path + query,token)
+        return withContext(Dispatchers.Default) { reviewPage(section,JSONObject(raw)) }
+    }
+
+    suspend fun replay(token: String, episode: java.util.UUID): List<String> {
+        val raw = get("/admin/auto-trader/trading-lab/$episode/replay",token)
+        return withContext(Dispatchers.Default) { replayTimeline(JSONObject(raw),episode) }
+    }
+
+    suspend fun ross(token: String, row: RegistryRow): List<String> {
+        val link = requireNotNull(row.link)
+        val data = JSONObject(get("/admin/auto-trader/ross-picks?account_id=${row.id}&connection_id=$link",token))
+        return rossEvidence(data,row)
+    }
+
+    suspend fun resolveEnrollment(token: String, claim: ClaimReview, approve: Boolean) {
+        require(claim.code.matches(Regex("[A-Za-z0-9_-]{24}")))
+        val path = "/ibkr/enrollment/requests/" + claim.code
+        val latest = JSONObject(get(path,token))
+        require(claim == readClaim(latest,claim.duplicate) && latest.getString("status") == "pending")
+        require(!approve || !claim.duplicate)
+        val response = JSONObject(request(path + if (approve) "/approve" else "/reject",token,"POST"))
+        require(response.opt("credential_in_owner_response") == false)
+        require(response.getString("status") == if (approve) "approved" else "rejected")
+        if (approve) java.util.UUID.fromString(response.getString("connection_id"))
+    }
+
     suspend fun customers(token: String) = JSONArray(get("/admin/users", token)).objects().map(::adminRecord)
 
     suspend fun editCustomer(token: String, record: AdminRecord, changes: Map<String,String>) {
@@ -938,7 +968,8 @@ private fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 internal data class WatchPreference(val id: String, val label: String, val enabled: Boolean, val priority: Int)
 internal data class EventPage(val rows: List<String>, val cursor: String?)
 internal data class AdminRecord(val id: String, val subject: String, val email: String, val effective: String,
-    val fields: Map<String,String>, val activity: String, val goldMember: Boolean?, val provenance: String)
+    val fields: Map<String,String>, val activity: String, val goldMember: Boolean?, val provenance: String,
+    val name: String, val segments: Set<String>)
 
 internal val profileFields = mapOf("alias" to "Alias", "tester_group" to "Tester group",
     "app_version_label" to "Version label", "notes" to "Notes")
@@ -955,6 +986,15 @@ internal fun adminRecord(row: JSONObject): AdminRecord {
         listOf("created_at","entitlement_source","apple_subscription_environment","apple_subscription_verification_status",
             "apple_subscription_verified_at","apple_subscription_expires_at").joinToString("\n") {
             it.replace('_',' ') + ": " + (row.text(it) ?: "unknown")
+        }, row.text("profile_name") ?: row.text("alias") ?: row.text("email") ?: "Account",
+        buildSet {
+            add("All")
+            if (row.opt("recently_active") == true) add("Recent")
+            if (row.opt("is_banned") == true) add("Banned")
+            if (row.opt("is_secret") == true || row.opt("is_admin") == true) add("Secret/Admin")
+            memberSegments.forEach { (key,title) ->
+                if (row.optJSONObject("membership_reporting")?.opt(key) == true) add(title)
+            }
         })
 }
 internal fun customerPatch(changes: Map<String,String>): JSONObject {
@@ -1044,3 +1084,8 @@ internal fun decodeRegistry(data: JSONObject, selected: RegistryRow?): RegistryR
     }
     return RegistryResult(rows, info + holdings)
 }
+
+internal val memberSegments = mapOf("free_member" to "Free", "gold_member" to "Gold",
+    "production_subscriber" to "Production Apple", "sandbox_subscriber" to "Sandbox Apple",
+    "administrator" to "Administrators", "complimentary" to "Complimentary",
+    "expired_subscription" to "Expired Apple", "unverified_member" to "Unverified")

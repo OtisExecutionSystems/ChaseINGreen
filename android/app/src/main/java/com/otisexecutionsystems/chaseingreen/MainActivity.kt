@@ -104,7 +104,7 @@ internal enum class ChaseDestination(val title: String, val mark: String) {
     HOME("Trade Home", "⌂"), WATCHLISTS("Full Watchlist", "☆"),
     BATCAVE("Broker Room", "◈"), GOLD("Gold", "♛"),
     ACCOUNT("Account & Settings", "◉"), ADMIN("Admin Panel", "✦"), AUTOMATION("Auto Trader", "◎"),
-    SCANNER("OES Scanner", "⌕"), RECENT("Recent opportunities", "◷"), DISCOVER("Discover", "⌕"), NEW_TRADE("New Trade", "+"), TRADER_OS("Trader OS", "◈"), ABOUT("About", "ⓘ"),
+    PORTFOLIO("Positions & performance", "◈"), SCANNER("OES Scanner", "⌕"), RECENT("Recent opportunities", "◷"), DISCOVER("Discover", "⌕"), NEW_TRADE("New Trade", "+"), TRADER_OS("Trader OS", "◈"), ABOUT("About", "ⓘ"),
     CALENDAR("Trading Calendar", "▦")
 }
 
@@ -614,6 +614,10 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
             ledger = null
             throw denied
         }
+    }
+    fun reviewClaim(claim: ClaimReview, approve: Boolean) = adminAction { token ->
+        api.resolveEnrollment(token,claim,approve)
+        message = "Enrollment decision recorded. Refresh pending actions to confirm."
     }
     fun loadAdmin() = adminAction { token ->
         adminSummary = null
@@ -1783,6 +1787,7 @@ private fun ChaseScreen(context: Context, model: ChaseModel = viewModel()) {
                 }) {
                 if (model.marketSymbol != null) MarketDetail(model) else when (destination) {
                     ChaseDestination.HOME -> TradeHome(model, ::navigate)
+                    ChaseDestination.PORTFOLIO -> Portfolio(model, ::navigate)
                     ChaseDestination.WATCHLISTS -> Watchlists(model)
                     ChaseDestination.BATCAVE -> BatCave(model, ::navigate)
                     ChaseDestination.GOLD -> GoldAccess(context as Activity, model)
@@ -1959,23 +1964,7 @@ private fun TradeHome(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
     val presets = listOf("TQQQ", "QQQ", "SPY", "NQ=F", "ES=F", "NVDA", "AAPL", "GC=F", "BTC-USD")
     val selected = model.selectedHomeSymbol
     val currentList = model.watchlists?.getOrNull(chosenList)
-    val matchingTrades = remember(model.openTrades, model.brokers, model.selectedBroker, selected) {
-        model.scopedTrades().filter { showsPositionSnapshot(it) && it.symbol.equals(selected, true) }
-    }
-    val groups = remember(model.openTrades) {
-        model.openTrades.orEmpty().filter(::showsPositionSnapshot).groupBy(::brokerAccountGroupIdentity).toSortedMap()
-    }
-    val expandedOpen = remember { mutableStateMapOf<String, Boolean>() }
-    val expandedPnl = remember { mutableStateMapOf<String, Boolean>() }
-    var showGrouped by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    var showPerformance by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
-    val currentTrades = matchingTrades.filter { it.brokerConfirmed && it.freshness.equals("fresh", true) }
-    val comparableCurrency = currentTrades.mapNotNull { it.currency }.distinct().singleOrNull()
-    val knownPnl = if (resolveSelection(model.brokers.orEmpty(), model.selectedBroker)?.stale == false && currentTrades.size == matchingTrades.size && currentTrades.isNotEmpty() && currentTrades.all { it.unrealizedPnl != null } &&
-        currentTrades.all { it.currency == comparableCurrency } && comparableCurrency != null)
-        currentTrades.mapNotNull { it.unrealizedPnl } else emptyList()
     val canAnalyze = ChaseAccessPolicy.basicAI(model.customer)
-    val canAlert = ChaseAccessPolicy.paidAlerts(model.customer)
     val canBrokerRoom = ChaseAccessPolicy.brokerRoom(model.customer)
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         item { BrandHero() }
@@ -2006,29 +1995,13 @@ private fun TradeHome(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
                         HomeLink("Auto Trader · monitoring", "pulse") { navigate(ChaseDestination.AUTOMATION) }
                 } else HomePrimaryAction("Quick Log Trade", "") { navigate(ChaseDestination.NEW_TRADE) }
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    ChaseMiniStat("Open Trades", if (model.openTrades == null) "—" else groups.values.sumOf { it.size }.toString(), Modifier.weight(1f))
                     ChaseMiniStat("Watching", selected, Modifier.weight(1f))
                 }
             }
         }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (canBrokerRoom) {
-                    val active = remember(model.brokers) {
-                        filterRoom(model.brokers.orEmpty(), RoomFilter.Active).filter { row ->
-                            RoomBroker.entries.count { it.matches(row.broker) } == 1
-                        }
-                    }
-                    if (active.isNotEmpty()) AccountDeck(active, model.selectedBroker, model) { key ->
-                        model.selectBroker(key)
-                        if (model.selectedBroker == key) {
-                            model.enterAccount = key
-                            navigate(ChaseDestination.BATCAVE)
-                        }
-                    } else if (model.brokers == null && (model.dashboardLoading || model.busy))
-                        Text("Loading accounts…", color = Color.LightGray)
-                    else if (model.brokers == null) TextButton(onClick = { model.refresh(3) }) { Text("Retry loading accounts") }
-                }
+                HomeLink("Positions & performance", "chart") { navigate(ChaseDestination.PORTFOLIO) }
                 if (ChaseAccessPolicy.discoveryResearch(model.customer)) HomeLink("OES Scanner", "discover") { navigate(ChaseDestination.SCANNER) }
                 if (ChaseAccessPolicy.discoveryResearch(model.customer)) HomeLink("Recent Opportunities", "discover") { navigate(ChaseDestination.RECENT) }
                 HomeLink("Live Market", "chart") { model.openMarket(selected) }
@@ -2097,15 +2070,6 @@ private fun TradeHome(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
                 }
             }
         }
-        item {
-            if (model.selectedBroker != null) TextButton(onClick = model::generalMarket) { Text("Clear account filter") }
-            Text("Selected Symbol P/L", color = SoftGold, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-            ChaseCard {
-                Text("Open P/L: ${if (knownPnl.isEmpty()) "Unavailable" else accountMoney(knownPnl.sum(), comparableCurrency)}")
-                if (matchingTrades.size != currentTrades.size) Text("Some position marks are stale or unconfirmed.", color = Warning, fontSize = 12.sp)
-                Text("Account impact: unavailable without comparable account evidence", color = Color.LightGray, fontSize = 12.sp)
-            }
-        }
         if (canAnalyze) {
             item {
                 Text("Pre-Trade Context", color = SoftGold, fontSize = 21.sp, fontWeight = FontWeight.Bold)
@@ -2168,6 +2132,59 @@ private fun TradeHome(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
                             color = Color.LightGray, fontSize = 12.sp) }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Portfolio(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
+    val selected = model.selectedHomeSymbol
+    val canBrokerRoom = ChaseAccessPolicy.brokerRoom(model.customer)
+    val canAlert = ChaseAccessPolicy.paidAlerts(model.customer)
+    val matchingTrades = remember(model.openTrades, model.brokers, model.selectedBroker, selected) {
+        model.scopedTrades().filter { showsPositionSnapshot(it) && it.symbol.equals(selected, true) }
+    }
+    val groups = remember(model.openTrades) {
+        model.openTrades.orEmpty().filter(::showsPositionSnapshot).groupBy(::brokerAccountGroupIdentity).toSortedMap()
+    }
+    val expandedOpen = remember { mutableStateMapOf<String, Boolean>() }
+    val expandedPnl = remember { mutableStateMapOf<String, Boolean>() }
+    var showGrouped by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var showPerformance by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val currentTrades = matchingTrades.filter { it.brokerConfirmed && it.freshness.equals("fresh", true) }
+    val comparableCurrency = currentTrades.mapNotNull { it.currency }.distinct().singleOrNull()
+    val knownPnl = if (resolveSelection(model.brokers.orEmpty(), model.selectedBroker)?.stale == false && currentTrades.size == matchingTrades.size && currentTrades.isNotEmpty() && currentTrades.all { it.unrealizedPnl != null } &&
+        currentTrades.all { it.currency == comparableCurrency } && comparableCurrency != null)
+        currentTrades.mapNotNull { it.unrealizedPnl } else emptyList()
+    LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (canBrokerRoom) {
+                    val active = remember(model.brokers) {
+                        filterRoom(model.brokers.orEmpty(), RoomFilter.Active).filter { row ->
+                            RoomBroker.entries.count { it.matches(row.broker) } == 1
+                        }
+                    }
+                    if (active.isNotEmpty()) AccountDeck(active, model.selectedBroker, model) { key ->
+                        model.selectBroker(key)
+                        if (model.selectedBroker == key) {
+                            model.enterAccount = key
+                            navigate(ChaseDestination.BATCAVE)
+                        }
+                    } else if (model.brokers == null && (model.dashboardLoading || model.busy))
+                        Text("Loading accounts…", color = Color.LightGray)
+                    else if (model.brokers == null) TextButton(onClick = { model.refresh(3) }) { Text("Retry loading accounts") }
+                }
+            }
+        }
+        item {
+            if (model.selectedBroker != null) TextButton(onClick = model::generalMarket) { Text("Clear account filter") }
+            Text("Selected Symbol P/L", color = SoftGold, fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            ChaseCard {
+                Text("Open P/L: ${if (knownPnl.isEmpty()) "Unavailable" else accountMoney(knownPnl.sum(), comparableCurrency)}")
+                if (matchingTrades.size != currentTrades.size) Text("Some position marks are stale or unconfirmed.", color = Warning, fontSize = 12.sp)
+                Text("Account impact: unavailable without comparable account evidence", color = Color.LightGray, fontSize = 12.sp)
             }
         }
         item {
@@ -2778,7 +2795,7 @@ private fun ResearchObservations(model: ChaseModel, navigate: (ChaseDestination)
     val diagnostics = if (rankedView && research) filtered - ranked.toSet() else emptyList()
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Text("Market movers", color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            Text("OES Scanner", color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
             if (model.discovering) LinearProgressIndicator(Modifier.fillMaxWidth())
             else Text(recent.size.toString() + (if (recent.size == 1) " current observation" else " current observations") +
                 " · " + recent.count { it.premarket } + " premarket")
@@ -3072,13 +3089,24 @@ private fun AdminPanel(model: ChaseModel, navigate: (ChaseDestination) -> Unit) 
             Text("Auto Trader · monitoring", Modifier.fillMaxWidth().clickable { navigate(ChaseDestination.AUTOMATION) },
                 color = SoftGold, fontWeight = FontWeight.Bold)
             Text("Observe accounts and configure watch preferences", color = Color.LightGray, fontSize = 12.sp) }
-        ChaseCard { Text("Customer administration", color = SoftGold, fontWeight = FontWeight.Bold)
-            Button(onClick = model::loadAdmin, enabled = !model.busy) { Text("Refresh customers") }
-            model.adminSummary?.counts?.forEach { (label,value) ->
+        ChaseCard {
+            var expanded by remember { mutableStateOf(false) }
+            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+                Text("Users · " + (model.directory?.size ?: "—"), Modifier.weight(1f),
+                    color = SoftGold, fontWeight = FontWeight.Bold)
+                Text(if (expanded) "Collapse ▴" else "Expand ▾", color = SoftGold)
+            }
+            if (expanded) CustomerDirectory(model)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = model::loadAdmin, enabled = !model.busy) { Text("Refresh customers") }
+                ProductMetrics(model)
+            }
+            var counts by remember { mutableStateOf(false) }
+            TextButton({ counts = !counts }) { Text(if (counts) "Hide breakdown" else "Membership breakdown") }
+            if (counts) model.adminSummary?.counts?.forEach { (label,value) ->
                 Text(label.replace('_',' ') + ": " + (value ?: "unknown"))
             }
-            ProductMetrics(model)
-            CustomerDirectory(model) }
+        }
     }
 }
 

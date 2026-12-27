@@ -3,6 +3,7 @@ package com.otisexecutionsystems.chaseingreen
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -19,19 +20,31 @@ internal fun CustomerDirectory(model: ChaseModel) {
         return
     }
     val members = if (rows.all { it.goldMember != null }) rows.count { it.goldMember == true } else null
-    Text("Directory: ${rows.size} · Gold members: ${members ?: "unknown"}")
+    var group by rememberSaveable { mutableStateOf("All") }
     val stats = model.adminSummary
     if (stats != null && (stats.users != rows.size || (members != null && stats.goldUsers != null && stats.goldUsers != members)))
-        Text("Directory and dashboard totals do not reconcile. Refresh before editing.")
-    OutlinedTextField(query, { query = it }, label = { Text("Search email, alias or group") }, singleLine = true)
-    val matches = rows.filter { row ->
-        listOf(row.email,row.fields["alias"],row.fields["tester_group"]).any { it?.contains(query,true) == true }
+        Text("Directory and dashboard totals differ. Refresh before editing.")
+    OutlinedTextField(query, { query = it }, label = { Text("Search users") }, singleLine = true,
+        modifier = Modifier.fillMaxWidth())
+    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        (listOf("All","Recent","Secret/Admin","Banned") + memberSegments.values).forEach { name ->
+            FilterChip(group == name, { group = name }, { Text(name) })
+        }
     }
-    var page by remember(query,rows) { mutableIntStateOf(0) }
-    Text("${matches.size} matches")
+    val matches = remember(rows,group,query) {
+        rows.filter { row ->
+            group in row.segments && listOf(row.name,row.email,row.fields["alias"],row.fields["tester_group"],row.id.takeLast(6))
+                .any { it?.contains(query.trim(),true) == true }
+        }.sortedBy { it.name.lowercase() }
+    }
+    var page by remember(query,group,rows) { mutableIntStateOf(0) }
+    Text(if (matches.isEmpty()) "No matching accounts" else "${page*10+1}–${minOf(page*10+10,matches.size)} of ${matches.size}")
     matches.drop(page*10).take(10).forEach { row ->
-        TextButton(onClick = { selected = row }, enabled = !model.busy) {
-            Text(row.email + " · " + row.effective + if (row.fields["is_banned"] == "true") " · banned" else "")
+        HorizontalDivider()
+        TextButton(onClick = { selected = row }, enabled = !model.busy, modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 4.dp,vertical = 2.dp)) {
+            Text(row.name, Modifier.weight(1f),maxLines = 1,overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text(if (row.fields["is_banned"] == "true") "Banned  ›" else row.effective + "  ›")
         }
     }
     Row {
@@ -93,6 +106,7 @@ internal fun CustomerDirectory(model: ChaseModel) {
 @Composable
 internal fun OperationsDetails(model: ChaseModel) {
     Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        OperationsReviews(model)
         RegistrySelector(model)
         model.autoTraderSnapshot?.let { state ->
             Text("Last cycle: " + (state.cycle ?: "unknown"))
@@ -163,7 +177,7 @@ internal fun ProductMetrics(model: ChaseModel) {
         })
 }
 
-private suspend fun <T> fetchEvidence(onFailure: (String) -> Unit, read: suspend () -> T): T? {
+internal suspend fun <T> fetchEvidence(onFailure: (String) -> Unit, read: suspend () -> T): T? {
     return try { read() }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) {
@@ -207,8 +221,11 @@ private fun RegistrySelector(model: ChaseModel) {
         FilterChip(selected == row, { selected = if (selected == row) null else row }, {
             Text(listOfNotNull(row.broker,row.mode,row.suffix?.let { "•••$it" },row.participation).joinToString(" · "))
         }, enabled = row.link != null)
-        if (selected == row) EvidenceRead(row) {
-            model.adminEvidence { api,token -> api.registry(token,row).details }
+        if (selected == row) {
+            EvidenceRead(row) { model.adminEvidence { api,token -> api.registry(token,row).details } }
+            var picks by remember(row) { mutableStateOf(false) }
+            TextButton({ picks = !picks }) { Text(if (picks) "Hide OES Scanner review" else "OES Scanner · account review") }
+            if (picks) EvidenceRead(row) { model.adminEvidence { api,token -> api.ross(token,row) } }
         }
     }
 }
