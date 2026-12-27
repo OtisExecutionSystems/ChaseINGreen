@@ -24,33 +24,22 @@ internal fun CustomerDirectory(model: ChaseModel) {
     val stats = model.adminSummary
     if (stats != null && (stats.users != rows.size || (members != null && stats.goldUsers != null && stats.goldUsers != members)))
         Text("Directory and dashboard totals differ. Refresh before editing.")
-    OutlinedTextField(query, { query = it }, label = { Text("Search users") }, singleLine = true,
-        modifier = Modifier.fillMaxWidth())
-    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        (listOf("All","Recent","Secret/Admin","Banned") + memberSegments.values).forEach { name ->
-            FilterChip(group == name, { group = name }, { Text(name) })
-        }
+    UserStats(rows,group) { group = it }
+    var sort by rememberSaveable { mutableStateOf("Name") }
+    OutlinedTextField(query, { query = it },label = { Text("Search users") },
+        placeholder = { Text("Name, alias, email or reference") },singleLine = true,modifier = Modifier.fillMaxWidth())
+    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        RosterPicker("Filter",group,listOf("All","Recent","Secret/Admin","Banned","Restricted") + memberSegments.values,
+            Modifier.weight(1f)) { group = it }
+        RosterPicker("Sort",sort,listOf("Name","Newest","Last activity","Membership"),
+            Modifier.weight(1f)) { sort = it }
     }
-    val matches = remember(rows,group,query) {
-        rows.filter { row ->
-            group in row.segments && listOf(row.name,row.email,row.fields["alias"],row.fields["tester_group"],row.id.takeLast(6))
-                .any { it?.contains(query.trim(),true) == true }
-        }.sortedBy { it.name.lowercase() }
-    }
-    var page by remember(query,group,rows) { mutableIntStateOf(0) }
-    Text(if (matches.isEmpty()) "No matching accounts" else "${page*10+1}–${minOf(page*10+10,matches.size)} of ${matches.size}")
-    matches.drop(page*10).take(10).forEach { row ->
-        HorizontalDivider()
-        TextButton(onClick = { selected = row }, enabled = !model.busy, modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 4.dp,vertical = 2.dp)) {
-            Text(row.name, Modifier.weight(1f),maxLines = 1,overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-            Text(if (row.fields["is_banned"] == "true") "Banned  ›" else row.effective + "  ›")
-        }
-    }
-    Row {
-        if (page > 0) TextButton({ page-- }) { Text("Previous") }
-        if ((page+1)*10 < matches.size) TextButton({ page++ }) { Text("Next") }
-    }
+    val matches = remember(rows,group,sort,query) { filterRoster(rows,group,query,sort) }
+    var limit by remember(query,group,sort,rows) { mutableIntStateOf(30) }
+    Text(if (matches.isEmpty()) "No matching accounts" else "${minOf(limit,matches.size)} of ${matches.size} users")
+    matches.take(limit).forEach { row -> UserCard(row,!model.busy) { selected = row } }
+    if (limit < matches.size) TextButton({ limit += 30 }) { Text("Load 30 more users") }
+    TextButton(onClick = model::loadAdmin,enabled = !model.busy) { Text("Refresh customers") }
     selected?.takeIf { it in rows }?.let { row ->
         var values by remember(row) { mutableStateOf(row.fields) }
         var confirm by remember(row) { mutableStateOf(false) }
@@ -111,10 +100,7 @@ internal fun OperationsDetails(model: ChaseModel) {
         model.autoTraderSnapshot?.let { state ->
             Text("Last cycle: " + (state.cycle ?: "unknown"))
             Text("Last decision: " + (state.decision ?: "unknown"))
-            Text("Broker evidence · status, protection, eligibility and sync")
-            var filter by remember(state) { mutableStateOf("") }
-            OutlinedTextField(filter, { filter = it }, label = { Text("Filter broker evidence") },singleLine = true)
-            state.accounts.filter { it.contains(filter,true) }.ifEmpty { listOf("No matching account evidence.") }.forEach { Text(it) }
+            BrokerEvidence(model)
             Text("Observation preferences · no orders")
             var draft by remember(state) { mutableStateOf(state.watch) }
             val editable = state.revision >= 0 && state.tradingEnabled == false && state.watch.size == 11 && !model.busy
@@ -147,12 +133,12 @@ internal fun OperationsDetails(model: ChaseModel) {
 }
 
 @Composable
-internal fun ProductMetrics(model: ChaseModel) {
+internal fun ProductMetrics(model: ChaseModel, title: String = "Product metrics") {
     var open by remember { mutableStateOf(false) }
-    TextButton({
+    AdminLink(title, !model.busy) {
         open = true
         model.loadMetrics(model.metricsWindow)
-    },enabled = !model.busy) { Text("Product metrics") }
+    }
     if (!open) return
     AlertDialog(onDismissRequest = { open = false }, title = { Text("Product metrics · UTC") },
         confirmButton = { TextButton({ open = false }) { Text("Back") } },
@@ -202,7 +188,7 @@ private fun EvidenceRead(identity: Any, load: suspend () -> List<String>) {
 }
 
 @Composable
-private fun RegistrySelector(model: ChaseModel) {
+internal fun RegistrySelector(model: ChaseModel) {
     var refresh by remember { mutableIntStateOf(0) }
     var selected by remember(refresh) { mutableStateOf<RegistryRow?>(null) }
     var rows by remember(refresh) { mutableStateOf<List<RegistryRow>?>(null) }
@@ -227,5 +213,17 @@ private fun RegistrySelector(model: ChaseModel) {
             TextButton({ picks = !picks }) { Text(if (picks) "Hide OES Scanner review" else "OES Scanner · account review") }
             if (picks) EvidenceRead(row) { model.adminEvidence { api,token -> api.ross(token,row) } }
         }
+    }
+}
+
+@Composable
+internal fun BrokerEvidence(model: ChaseModel) {
+    val state = model.autoTraderSnapshot
+    if (state == null) Text(if (model.busy) "Loading accounts…" else "Account snapshot unavailable.")
+    else {
+            Text("Broker evidence · status, protection, eligibility and sync")
+            var filter by remember(state) { mutableStateOf("") }
+            OutlinedTextField(filter, { filter = it }, label = { Text("Filter broker evidence") },singleLine = true)
+            state.accounts.filter { it.contains(filter,true) }.ifEmpty { listOf("No matching account evidence.") }.forEach { Text(it) }
     }
 }

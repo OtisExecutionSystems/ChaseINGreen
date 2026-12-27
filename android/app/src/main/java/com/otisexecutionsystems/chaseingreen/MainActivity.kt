@@ -103,7 +103,8 @@ private val Warning = Color(0xFFFF9E38)
 internal enum class ChaseDestination(val title: String, val mark: String) {
     HOME("Trade Home", "⌂"), WATCHLISTS("Full Watchlist", "☆"),
     BATCAVE("Broker Room", "◈"), GOLD("Gold", "♛"),
-    ACCOUNT("Account & Settings", "◉"), ADMIN("Admin Panel", "✦"), AUTOMATION("Auto Trader", "◎"),
+    ACCOUNT("Account & Settings", "◉"), ADMIN("Admin", "✦"), AUTOMATION("Auto Trader", "◎"),
+    USERS("Users", "◈"), OVERVIEW("Overview", "◈"), BROKER_CENTER("Broker Command Center", "◈"),
     PORTFOLIO("Positions & performance", "◈"), SCANNER("OES Scanner", "⌕"), RECENT("Recent opportunities", "◷"), DISCOVER("Discover", "⌕"), NEW_TRADE("New Trade", "+"), TRADER_OS("Trader OS", "◈"), ABOUT("About", "ⓘ"),
     CALENDAR("Trading Calendar", "▦")
 }
@@ -1672,7 +1673,7 @@ private fun ChaseScreen(context: Context, model: ChaseModel = viewModel()) {
                 ChaseDestination.WATCHLISTS -> if (!model.dashboardLoading && model.watchlists == null) model.refresh(1)
                 ChaseDestination.BATCAVE -> if (model.accountsDue()) model.refresh(3)
                 ChaseDestination.ADMIN -> if (model.adminSummary == null || model.directory == null) model.loadAdmin()
-                ChaseDestination.AUTOMATION -> if (model.autoTraderSnapshot == null) model.loadAutoTrader()
+                ChaseDestination.AUTOMATION, ChaseDestination.BROKER_CENTER -> if (model.autoTraderSnapshot == null) model.loadAutoTrader()
                 ChaseDestination.RECENT -> if (ChaseAccessPolicy.discoveryResearch(model.customer)) model.loadRecent()
                 ChaseDestination.DISCOVER -> Unit // Lifecycle-aware customer reads are independent of dashboard initialization.
                 ChaseDestination.GOLD -> if (!ChaseAccessPolicy.internal(model.customer)) model.checkPurchaseAccess()
@@ -1793,6 +1794,14 @@ private fun ChaseScreen(context: Context, model: ChaseModel = viewModel()) {
                     ChaseDestination.GOLD -> GoldAccess(context as Activity, model)
                     ChaseDestination.ACCOUNT -> AccountScreen(model, context) { navigate(ChaseDestination.GOLD) }
                     ChaseDestination.ADMIN -> AdminPanel(model, ::navigate)
+                    ChaseDestination.USERS -> AdminSection(model) { CustomerDirectory(model) }
+                    ChaseDestination.OVERVIEW -> AdminSection(model) { AccountOverview(model) }
+                    ChaseDestination.BROKER_CENTER -> AdminSection(model) {
+                        RegistrySelector(model)
+                        OperationsReviews(model, listOf(ReviewSection.ACTIVITY,ReviewSection.OBSERVATIONS))
+                        BrokerEvidence(model)
+                        TextButton(onClick = model::loadAutoTrader, enabled = !model.busy) { Text("Refresh accounts") }
+                    }
                     ChaseDestination.AUTOMATION -> AutoTraderMonitor(model)
                     ChaseDestination.SCANNER -> if (ChaseAccessPolicy.discoveryResearch(model.customer))
                         ResearchObservations(model, ::navigate) else Text("Research access required.")
@@ -3075,38 +3084,44 @@ private fun BatCave(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
 }
 
 @Composable
+private fun AdminSection(model: ChaseModel, body: @Composable () -> Unit) {
+    if (model.customer?.isAdmin != true || model.customer?.isBanned != false) {
+        Text("Administrator access required.")
+        return
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) { body() }
+}
+
+@Composable
 private fun AdminPanel(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
-    if (model.customer?.isAdmin != true || model.customer?.isBanned != false) { ChaseCard { Text("Administrator access required.") }; return }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
-        Text("Admin Panel", color = SoftGold, fontSize = 27.sp, fontWeight = FontWeight.Black)
-        ChaseCard { Text("Customer access", color = SoftGold, fontWeight = FontWeight.Bold)
-            val data = model.adminSummary
-            if (data == null) Text("Administrator summary unavailable.") else {
-                Text("Customers: ${data.users ?: "unknown"} • Gold: ${data.goldUsers ?: "unknown"}")
-                Text("Open logged trades: ${data.openTrades ?: "unknown"} • Closed: ${data.closedTrades ?: "unknown"}")
-            } }
-        ChaseCard { Text("Operations", color = SoftGold, fontWeight = FontWeight.Bold)
-            Text("Auto Trader · monitoring", Modifier.fillMaxWidth().clickable { navigate(ChaseDestination.AUTOMATION) },
-                color = SoftGold, fontWeight = FontWeight.Bold)
-            Text("Observe accounts and configure watch preferences", color = Color.LightGray, fontSize = 12.sp) }
-        ChaseCard {
-            var expanded by remember { mutableStateOf(false) }
-            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
-                Text("Users · " + (model.directory?.size ?: "—"), Modifier.weight(1f),
-                    color = SoftGold, fontWeight = FontWeight.Bold)
-                Text(if (expanded) "Collapse ▴" else "Expand ▾", color = SoftGold)
-            }
-            if (expanded) CustomerDirectory(model)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                TextButton(onClick = model::loadAdmin, enabled = !model.busy) { Text("Refresh customers") }
-                ProductMetrics(model)
-            }
-            var counts by remember { mutableStateOf(false) }
-            TextButton({ counts = !counts }) { Text(if (counts) "Hide breakdown" else "Membership breakdown") }
-            if (counts) model.adminSummary?.counts?.forEach { (label,value) ->
-                Text(label.replace('_',' ') + ": " + (value ?: "unknown"))
-            }
+    AdminSection(model) {
+        OperationsReviews(model,listOf(ReviewSection.ENROLLMENT))
+        AdminGroup("Overview") {
+            AdminLink("Users · " + (model.directory?.size ?: "—")) { navigate(ChaseDestination.USERS) }
+            AdminLink("Subscriptions & account overview") { navigate(ChaseDestination.OVERVIEW) }
+            ProductMetrics(model,"Observed app activity")
         }
+        AdminGroup("Brokers") {
+            AdminLink("Broker Command Center") { navigate(ChaseDestination.BROKER_CENTER) }
+            OperationsReviews(model,listOf(ReviewSection.ENROLLMENT),"Connection & enrollment requests")
+        }
+        AdminGroup("Trading Operations") {
+            AdminLink("Auto Trader · Observe only") { navigate(ChaseDestination.AUTOMATION) }
+            IntelligenceLink(model,false)
+            AdminLink("Positions & reconciliation") { navigate(ChaseDestination.BROKER_CENTER) }
+        }
+        AdminGroup("Learning") {
+            IntelligenceLink(model,true)
+            OperationsReviews(model,listOf(ReviewSection.REPLAY),"Observation evidence & outcomes")
+        }
+        AdminGroup("System") {
+            AdminLink("Provider health & freshness") { navigate(ChaseDestination.BROKER_CENTER) }
+            OperationsReviews(model,listOf(ReviewSection.ACTIVITY),"Advanced · Evidence Log")
+            AdminLink("Diagnostics & source coverage") { navigate(ChaseDestination.AUTOMATION) }
+            ProductMetrics(model,"Event collection")
+        }
+        TextButton(onClick = model::loadAdmin, enabled = !model.busy) { Text("Refresh dashboard") }
     }
 }
 

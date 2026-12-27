@@ -483,6 +483,16 @@ internal class ChaseApi {
         if (approve) java.util.UUID.fromString(response.getString("connection_id"))
     }
 
+    suspend fun intelligence(token: String, lab: Boolean): List<String> {
+        val route = if (lab) "/admin/dashboard/intelligence/ml-lab" else "/admin/dashboard/intelligence"
+        val data = JSONObject(get("$route?demo=false",token))
+        require(data.opt("demo") != true)
+        return data.keys().asSequence().sorted().mapNotNull { key ->
+            val value = data.opt(key)
+            if (value is Number || value is Boolean) key.replace('_',' ') + " · " + value else null
+        }.toList().ifEmpty { listOf("No owner-scoped summary measures returned.") }
+    }
+
     suspend fun customers(token: String) = JSONArray(get("/admin/users", token)).objects().map(::adminRecord)
 
     suspend fun editCustomer(token: String, record: AdminRecord, changes: Map<String,String>) {
@@ -969,7 +979,16 @@ internal data class WatchPreference(val id: String, val label: String, val enabl
 internal data class EventPage(val rows: List<String>, val cursor: String?)
 internal data class AdminRecord(val id: String, val subject: String, val email: String, val effective: String,
     val fields: Map<String,String>, val activity: String, val goldMember: Boolean?, val provenance: String,
-    val name: String, val segments: Set<String>)
+    val name: String, val segments: Set<String>, val created: String, val lastActivity: String,
+    val recent: Boolean?, val reportKeys: Set<String>, val profileName: String?) {
+    val reference get() = "CIG-" + id.take(8).uppercase()
+    val provider get() = when (subject.substringBefore('|')) {
+        "apple" -> "Apple"
+        "google-oauth2" -> "Google"
+        "auth0" -> "Auth0"
+        else -> "Other"
+    }
+}
 
 internal val profileFields = mapOf("alias" to "Alias", "tester_group" to "Tester group",
     "app_version_label" to "Version label", "notes" to "Notes")
@@ -986,16 +1005,19 @@ internal fun adminRecord(row: JSONObject): AdminRecord {
         listOf("created_at","entitlement_source","apple_subscription_environment","apple_subscription_verification_status",
             "apple_subscription_verified_at","apple_subscription_expires_at").joinToString("\n") {
             it.replace('_',' ') + ": " + (row.text(it) ?: "unknown")
-        }, row.text("profile_name") ?: row.text("alias") ?: row.text("email") ?: "Account",
+        }, row.text("alias") ?: row.text("profile_name") ?: row.text("email") ?: ("CIG-" + row.getString("id").take(8).uppercase()),
         buildSet {
             add("All")
             if (row.opt("recently_active") == true) add("Recent")
-            if (row.opt("is_banned") == true) add("Banned")
+            if (row.opt("is_banned") == true) addAll(listOf("Banned","Restricted"))
             if (row.opt("is_secret") == true || row.opt("is_admin") == true) add("Secret/Admin")
             memberSegments.forEach { (key,title) ->
                 if (row.optJSONObject("membership_reporting")?.opt(key) == true) add(title)
             }
-        })
+        }, row.text("created_at").orEmpty(),row.text("last_observed_app_activity_at").orEmpty(),
+        row.opt("recently_active") as? Boolean,
+        memberSegments.filterKeys { row.optJSONObject("membership_reporting")?.opt(it) is Boolean }.values.toSet(),
+        row.text("profile_name"))
 }
 internal fun customerPatch(changes: Map<String,String>): JSONObject {
     require(changes.isNotEmpty())

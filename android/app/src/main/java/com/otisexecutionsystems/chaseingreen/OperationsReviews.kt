@@ -14,7 +14,7 @@ import java.time.Instant
 import java.util.UUID
 
 internal enum class ReviewSection(val label: String, val path: String) {
-    ENROLLMENT("Pending actions", "/ibkr/enrollment/requests"),
+    ENROLLMENT("Pending Actions", "/ibkr/enrollment/requests"),
     ACTIVITY("Recent broker activity", "/admin/auto-trader/broker-evidence"),
     OBSERVATIONS("Selected trade viewer", "/admin/auto-trader/trade-observations"),
     REPLAY("Episode history", "/admin/auto-trader/trading-lab/episodes")
@@ -63,7 +63,7 @@ internal fun reviewPage(section: ReviewSection, data: JSONObject): ReviewPage = 
                 "Positions " + snapshot.getJSONArray("positions").length(),
                 "Orders " + snapshot.getJSONArray("orders").length(),
                 "Fills " + snapshot.getJSONArray("fills").length()).joinToString(" · ") +
-                row.rows("events").joinToString("\n",prefix = "\n") { it.display("kind") + " · " + it.display("at") }
+                row.rows("events").joinToString("\n",prefix = "\n") { it.display("event_type") + " · " + it.display("event_at") }
         }
         ReviewPage(listOf("Stored observations · no live transport") + events.ifEmpty { listOf("No recorded observations.") })
     }
@@ -130,10 +130,11 @@ internal fun replayTimeline(data: JSONObject, episode: UUID): List<String> {
 }
 
 @Composable
-internal fun OperationsReviews(model: ChaseModel) {
+internal fun OperationsReviews(model: ChaseModel, sections: List<ReviewSection> = ReviewSection.entries,
+    title: String? = null) {
     var screen by remember { mutableStateOf<ReviewSection?>(null) }
-    ReviewSection.entries.forEach { entry ->
-        TextButton({ screen = entry },enabled = !model.busy) { Text(entry.label) }
+    sections.forEach { entry ->
+        AdminLink(title ?: entry.label) { screen = entry }
     }
     val section = screen ?: return
     var generation by remember { mutableIntStateOf(0) }
