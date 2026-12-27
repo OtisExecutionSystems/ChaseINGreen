@@ -14,6 +14,8 @@ struct ContentView: View {
     #if DEBUG
     @State private var checkReadOnlyWorkspace = false
     #endif
+    @State private var discovery = DiscoverFeed()
+    @ObservedObject private var discoverySession = AuthSessionCoordinator.shared
     @State private var isLoggedIn = false
     @State private var accessToken: String?
     @State private var path = NavigationPath()
@@ -36,7 +38,7 @@ struct ContentView: View {
         NavigationStack(path: $path) {
             Group {
                 if isLoggedIn, isRuntimeEntered, let token = accessToken {
-                    DashboardView(accessToken: token)
+                    DashboardView(accessToken: token, movements: discovery)
                         .toolbar {
                             ToolbarItem(placement: .automatic) {
                                 Button("Logout") {
@@ -79,6 +81,16 @@ struct ContentView: View {
             .task {
                 _ = SubscriptionManager.shared
                 restoreSessionIfAvailable()
+            }
+            // Start public snapshots at approved session restore. The shell and
+            // Trade Home share the same requests, even on an immediate tab tap.
+            .task(id: "\(isLoggedIn)-\(discoverySession.sessionGeneration)-\(discoverySession.capabilityProfile?.canUseMarketDiscovery == true)-\(scenePhase)") {
+                guard isLoggedIn, let token = accessToken, discoverySession.capabilityProfile?.canUseMarketDiscovery == true else {
+                    discovery.clear()
+                    return
+                }
+                await discovery.run(token: token, generation: discoverySession.sessionGeneration,
+                                    active: scenePhase == .active, publicOnly: true)
             }
             .onChange(of: isLoggedIn) { _, signedIn in
                 guard signedIn, let token = AuthSessionCoordinator.shared.currentAccessToken else { return }
@@ -729,6 +741,12 @@ struct ContentView: View {
                     authMessage = "Logged in through OES Secure Access."
                     routePendingTradeAlertIfPossible()
                     #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("--verify-discover-open"),
+                       !user.isBanned, path.isEmpty,
+                       discoverySession.capabilityProfile?.canUseMarketDiscovery == true {
+                        discovery.measure("cold-open")
+                        enterRuntime()
+                    }
                     // Explicit development launch destination, only after server
                     // validation. Cached and offline restore never enter here.
                     if ProcessInfo.processInfo.arguments.contains("--verify-kraken-reads"),

@@ -168,7 +168,13 @@ struct DashboardView: View {
     @State private var dashboardAnalysisTask: Task<Void, Never>?
     @State private var tradeHomeVisible = false
 
-    init(accessToken: String) {
+    init(accessToken: String, movements: DiscoverFeed) {
+        self.movements = movements
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("--verify-discover-open") {
+            _showingDiscover = State(initialValue: true)
+        }
+        #endif
         self.accessToken = accessToken
 
         // Always construct DashboardView with a stable default @State value.
@@ -485,7 +491,7 @@ struct DashboardView: View {
 
     @ObservedObject private var discoverySession = AuthSessionCoordinator.shared
     // Only the scanner observes market changes. Keep Trade Home out of the redraw path.
-    @State private var movements = DiscoverFeed()
+    private let movements: DiscoverFeed
     @Environment(\.scenePhase) private var discoverPhase
     @State private var showingDiscover = false
     var body: some View {
@@ -503,7 +509,7 @@ struct DashboardView: View {
                 if granted != true { movements.clear() }
             }
             .task(id: "\(discoverySession.sessionGeneration)-\(discoverPhase)") {
-                await movements.run(token: accessToken, generation: discoverySession.sessionGeneration, active: discoverPhase == .active)
+                await movements.run(token: accessToken, generation: discoverySession.sessionGeneration, active: discoverPhase == .active, publicOnly: false)
             }
             .navigationTitle(showingDiscover ? "Discover" : "Trade Home")
         } else { tradeHome }
@@ -4107,6 +4113,6 @@ private struct DashboardQuoteMetrics: View {
 
 #Preview {
     NavigationStack {
-        DashboardView(accessToken: "dummy-access-token")
+        DashboardView(accessToken: "dummy-access-token", movements: DiscoverFeed())
     }
 }

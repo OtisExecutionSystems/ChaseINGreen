@@ -17,12 +17,12 @@ import SwiftUI
         denied = false
         owner = nil
     }
-    #if DEBUG && os(macOS)
+    #if DEBUG
     var requestStart: Double?
     var started: (String, Double)?
     #endif
     func measure(_ action: String) {
-        #if DEBUG && os(macOS)
+        #if DEBUG
         started = (action, ProcessInfo.processInfo.systemUptime)
         #endif
     }
@@ -33,7 +33,7 @@ import SwiftUI
     private var selectedByUser = false
     func select(_ value: DiscoverSource) { measure("exchange"); selectedByUser = true; source = value }
 
-    func run(token: String, generation: UInt64, active: Bool) async {
+    func run(token: String, generation: UInt64, active: Bool, publicOnly: Bool) async {
         let auth = AuthSessionCoordinator.shared
         guard active, auth.capabilityProfile?.canUseMarketDiscovery == true else { return }
         if owner != generation {
@@ -41,11 +41,11 @@ import SwiftUI
             owner = generation
         }
         guard !denied else { return }
-        #if DEBUG && os(macOS)
-        if snapshots.isEmpty { requestStart = ProcessInfo.processInfo.systemUptime }
+        #if DEBUG
+        if publicOnly && snapshots.isEmpty { requestStart = ProcessInfo.processInfo.systemUptime }
         #endif
         await withTaskGroup(of: Void.self) { group in
-            for provider in DiscoverSource.providers.sorted(by: { $0.isPublicMarket && !$1.isPublicMarket }) {
+            for provider in DiscoverSource.providers where provider.isPublicMarket == publicOnly {
                 group.addTask(priority: provider.isPublicMarket ? .userInitiated : .utility) {
                     // Independent transports let private catalogs start without a timer.
                     await self.poll(provider, token, generation)
@@ -59,7 +59,7 @@ import SwiftUI
         let auth = AuthSessionCoordinator.shared
         while !denied && !Task.isCancelled && auth.isCurrentSession(generation) && auth.capabilityProfile?.canUseMarketDiscovery == true {
             let foreground = visible && source == provider
-            #if DEBUG && os(macOS)
+            #if DEBUG
             let began = ProcessInfo.processInfo.systemUptime
             #endif
             do {
@@ -68,7 +68,7 @@ import SwiftUI
                 guard !denied, auth.isCurrentSession(generation),
                       auth.capabilityProfile?.canUseMarketDiscovery == true else { return }
                 let changed = value.up.count + value.flat.count + value.down.count
-                #if DEBUG && os(macOS)
+                #if DEBUG
                 let tick = ProcessInfo.processInfo.systemUptime
                 let rows = value.up + value.flat + value.down + value.unknown
                 let priced = rows.filter { $0.quote.price != nil }.count
@@ -92,7 +92,7 @@ import SwiftUI
             } catch {
                 guard !Task.isCancelled, auth.isCurrentSession(generation) else { return }
                 let e = error as NSError
-                #if DEBUG && os(macOS)
+                #if DEBUG
                 let code = 10 + (DiscoverSource.providers.firstIndex(of: provider) ?? 7)
                 print("[Navigation] count=\(code) statusCode=\(e.code) elapsedMs=\((ProcessInfo.processInfo.systemUptime-began)*1000)")
                 fflush(nil)
@@ -197,9 +197,9 @@ struct MarketDiscoveryView: View {
             #if os(macOS)
             .frame(maxWidth: 1040)
             #endif
-            #if DEBUG && os(macOS)
+            #if DEBUG
             .background(DiscoverDraw(feed: feed, key: feed.source.rawValue + feed.direction,
-                loaded: feed.snapshots[feed.source] != nil))
+                loaded: feed.snapshots[feed.source].map { !$0.up.isEmpty || !$0.down.isEmpty || !$0.flat.isEmpty } == true))
             #endif
         }
     }
@@ -274,8 +274,9 @@ private struct MovementLabel: View {
 
 #endif
 
-#if DEBUG && os(macOS)
-/// Time the native update through AppKit drawing. No account or instrument data.
+#if DEBUG
+/// Measure a populated native draw without recording account or instrument data.
+#if os(macOS)
 private struct DiscoverDraw: NSViewRepresentable {
     let feed: DiscoverFeed
     let key: String
@@ -288,14 +289,41 @@ private struct DiscoverDraw: NSViewRepresentable {
     final class Probe: NSView {
         weak var feed: DiscoverFeed?
         override func draw(_ dirtyRect: NSRect) {
-            guard let feed, let (action, start) = feed.started else { return }
-            feed.started = nil
-            let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
-            let events = ["cold-feed", "cold-open", "cached-open", "direction", "exchange"]
-            if let index = events.firstIndex(of: action) {
-                print("[Navigation] count=\(index) elapsedMs=\(elapsed)")
-                fflush(nil)
-            }
+            feed?.recordDraw()
+        }
+    }
+}
+#else
+private struct DiscoverDraw: UIViewRepresentable {
+    let feed: DiscoverFeed
+    let key: String
+    let loaded: Bool
+    func makeUIView(context: Context) -> Probe {
+        let view = Probe()
+        view.isOpaque = false
+        view.isUserInteractionEnabled = false
+        return view
+    }
+    func updateUIView(_ view: Probe, context: Context) {
+        view.feed = loaded ? feed : nil
+        view.setNeedsDisplay()
+    }
+    final class Probe: UIView {
+        weak var feed: DiscoverFeed?
+        override func draw(_ rect: CGRect) { feed?.recordDraw() }
+    }
+}
+#endif
+
+private extension DiscoverFeed {
+    func recordDraw() {
+        guard let (action, start) = started else { return }
+        started = nil
+        let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
+        let events = ["cold-feed", "cold-open", "cached-open", "direction", "exchange"]
+        if let index = events.firstIndex(of: action) {
+            print("[Navigation] count=\(index) elapsedMs=\(elapsed)")
+            fflush(nil)
         }
     }
 }
