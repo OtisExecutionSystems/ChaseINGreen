@@ -4,7 +4,7 @@ enum WorkspaceAccountPolicy {
     static func retired(_ status: String?) -> Bool {
         let value = status?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
         return ["archived", "closed", "expired", "deleted", "failed", "terminated", "historical",
-                "breached", "violated", "liquidated", "passed"].contains(value)
+                "retired", "disconnected", "inactive", "breached", "violated", "liquidated", "passed"].contains(value)
     }
 
     static func visible(active: Bool, status: String?, participation: String?, manual: Bool, connected: Bool) -> Bool {

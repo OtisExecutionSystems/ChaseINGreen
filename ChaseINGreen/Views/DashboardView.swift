@@ -2907,7 +2907,7 @@ struct DashboardView: View {
             let connections = try await APIService.shared
                 .fetchKrakenConnections(accessToken: accessToken)
                 .connections
-                .filter(\.isActive)
+                .filter(\.selectable)
 
             for connection in connections {
                 print(

@@ -1448,6 +1448,35 @@ final class APIService {
                 ?? "Server returned status code \(httpResponse.statusCode)"
 
             var userInfo: [String: Any] = [NSLocalizedDescriptionKey: message]
+            #if DEBUG
+            if let path = httpResponse.url?.path, path.hasSuffix("/crypto-brokers/kraken/sync") || path.hasSuffix("/admin/auto-trader/snapshot"),
+               let body = try? JSONSerialization.jsonObject(with: data) as? [String:Any],
+               let detail = body["detail"] as? [String:Any], let storage = detail["storage"] as? String {
+                let parts = storage.components(separatedBy: "_")
+                let reason = ["COLUMN","RELATION","ACCESS","REQUIRED","UNIQUE","REFERENCE","CHECK","FUNCTION","FORMAT","SIZE","RETRY","TIMEOUT","SCOPE","SQL","LOCAL"].firstIndex(of: parts.first ?? "") ?? 99
+                let source = ["SNAPSHOT","ACCOUNT","LINK","POSITION","TRUTH","CONFIG","WORKER","EVENT","OTHER"].firstIndex(of: parts.last ?? "") ?? 99
+                print("[Navigation] count=95 included=\(reason) priced=\(source) excluded=\(path.contains("auto-trader") ? 1 : 0) elapsedMs=0")
+                fflush(nil)
+            }
+            #endif
+            if httpResponse.url?.path.hasSuffix("/crypto-brokers/kraken/sync") == true,
+               let body = try? JSONSerialization.jsonObject(with: data) as? [String:Any],
+               let detail = body["detail"] as? [String:Any] {
+                let state = detail["sync_status"] as? String
+                let stage = detail["stage"] as? String
+                if state == "PERSISTENCE_UNCONFIRMED" || state == "LOCAL_FAILURE" {
+                    userInfo["kraken_note"] = "Server could not save or confirm the broker read. Keep your API key and contact support."
+                } else if stage == "PERMISSIONS" {
+                    userInfo["kraken_note"] = "Check Kraken API authentication and funds, open orders and history read permissions."
+                }
+                #if DEBUG
+                let sqlIndex = ["42501","23505","23503","40001","40P01","55P03","57014"].firstIndex(of: detail["sqlstate"] as? String ?? "")
+                let op = detail["operation"] as? String
+                let code = ["PERMISSIONS","NORMALIZATION","SYSTEM_STATUS","BALANCE_EX","MARKS","SNAPSHOT","COMMIT","RESPONSE"].firstIndex(of: stage ?? "") ?? 99
+                print("[Navigation] count=91 statusCode=\(httpResponse.statusCode) included=\(code) priced=\((sqlIndex ?? -1) + 1) excluded=\(op == "INSERT_SNAPSHOT" ? 1 : op == "UPDATE_SNAPSHOT" ? 2 : 0) unpriced=\(state == "LOCAL_FAILURE" ? 1 : 0) elapsedMs=0")
+                fflush(nil)
+                #endif
+            }
             if let seconds = MarketReadRecoveryPolicy.retryAfter(httpResponse.value(forHTTPHeaderField: "Retry-After")) {
                 userInfo["retry_after_seconds"] = seconds
             }

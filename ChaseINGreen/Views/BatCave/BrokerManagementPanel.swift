@@ -1379,7 +1379,7 @@ struct BrokerManagementPanel: View {
                         statusMessage = result.positionsFound.map { "Kraken synchronized \($0) holding(s)." } ?? "Kraken responded. Holding count unavailable."
                         await loadKrakenConnections()
                         await onSyncComplete()
-                    }
+                    }.disabled(!connection.selectable)
                     brokerButton("Delete") {
                         krakenConnectionPendingDelete = connection
                     }
@@ -1475,9 +1475,7 @@ struct BrokerManagementPanel: View {
     private var uniqueKrakenConnections: [KrakenConnectionSummary] {
         var seen = Set<String>()
         return krakenConnections.filter {
-            $0.isActive
-                && !["disconnected", "disabled"].contains($0.status.lowercased())
-                && seen.insert($0.connectionId.lowercased()).inserted
+            $0.reviewable && seen.insert($0.connectionId.lowercased()).inserted
         }
     }
 

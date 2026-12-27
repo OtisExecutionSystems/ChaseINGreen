@@ -12,11 +12,11 @@ final class UniversalAccountWorkspaceTests: XCTestCase {
         XCTAssertEqual(WorkspaceAccountPolicy.uniqueIndices(ids: ["adapter-a", "adapter-b", "distinct"], verifiedKeys: ["native-proof", "native-proof", nil]), [0, 2])
         XCTAssertEqual(WorkspaceAccountPolicy.uniqueIndices(ids: ["equal-balances-a", "equal-balances-b"], verifiedKeys: [nil, nil]), [0, 1])
     }
-    func testTerminalRecordsAreHiddenAndDisconnectionIsRecoverable() {
-        for status in ["active", "disconnected"] {
+    func testTerminalRecordsAreHiddenIncludingDisconnectedAccounts() {
+        for status in ["active", "connected"] {
             XCTAssertTrue(WorkspaceAccountPolicy.visible(active: true, status: status, participation: "available", manual: false, connected: true))
         }
-        for status in ["archived", "expired", "closed", "passed", " breached ", "FAILED", "liquidated", "terminated", "violated"] {
+        for status in ["archived", "disconnected", " Retired ", "inactive", "expired", "closed", "passed", " breached ", "FAILED", "liquidated", "terminated", "violated"] {
             XCTAssertFalse(WorkspaceAccountPolicy.visible(active: true, status: status, participation: "active", manual: false, connected: true))
         }
         XCTAssertFalse(WorkspaceAccountPolicy.visible(active: true, status: "active", participation: "ignored", manual: false, connected: true))

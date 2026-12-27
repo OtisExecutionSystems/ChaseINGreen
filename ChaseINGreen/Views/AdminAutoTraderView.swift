@@ -6,6 +6,13 @@ struct AdminAutoTraderView: View {
     @State private var visible = false
     @State private var snapshot: AdminOperationsSnapshot?
     @State private var error: String?
+    @State private var syncing = false
+    @State private var verifying = false
+    @State private var readingOrders = false
+    @State private var brokerNotice: String?
+    @State private var history = [String]()
+    @State private var evidence = [String]()
+    @State private var checks = [String]()
     @State private var pendingCount: Int?
     @State private var recent: [BrokerOperationsEvent] = []
     var body: some View {
@@ -29,12 +36,26 @@ struct AdminAutoTraderView: View {
                         }.navigationTitle("Safety")
                     }
                 }
+                Section("Kraken · Read only") {
+                    Button(syncing ? "Checking accounts…" : "Sync active accounts") {
+                        Task { await refreshBroker() }
+                    }.disabled(syncing || verifying || readingOrders)
+                    Button(verifying ? "Verifying…" : "Verify identity and live balances") {
+                        Task { await verify() }
+                    }.disabled(verifying || syncing || readingOrders)
+                    Button(readingOrders ? "Reading orders…" : "Read open orders and history") { Task { await readHistory() } }
+                        .disabled(verifying || syncing || readingOrders)
+                    if let brokerNotice { Text(brokerNotice).font(.caption).foregroundStyle(.orange) }
+                    if !evidence.isEmpty { Text(evidence.joined(separator: "\n\n")).font(.caption).privacySensitive() }
+                    if !history.isEmpty { Text(history.joined(separator: "\n")).font(.caption).privacySensitive() }
+                    ForEach(checks.indices, id: \.self) { Text(checks[$0]).font(.caption) }
+                }
                 if let error { Section { Text(error).foregroundStyle(.orange) } }
                 Section("Owner actions") { NavigationLink(pendingCount.map { "\($0) Pending Actions" } ?? "Pending Actions · Check status") { AdminPendingActionsView() } }
                 if let s = snapshot {
                     Section("Broker accounts") {
                         ForEach(["ibkr", "kraken", "match_trader", "aqua", "aqua_funded"], id: \.self) { provider in
-                            let rows = s.accounts.filter { $0.provider == provider }
+                            let rows = s.accounts.filter { $0.provider == provider && (provider != "kraken" || $0.binding_verified) && $0.active != false && $0.visible != false && !WorkspaceAccountPolicy.retired($0.connection_status) && !WorkspaceAccountPolicy.retired($0.status) }
                             if !rows.isEmpty {
                                 NavigationLink { AdminAccountListView(accounts: rows, generated: s.generated_at, title: provider.uppercased()) } label: {
                                     VStack(alignment: .leading, spacing: 3) {
@@ -47,6 +68,7 @@ struct AdminAutoTraderView: View {
                         NavigationLink("All brokers & connection management") { AdminBrokerCenterView(accessToken: accessToken) }
                     }
                     Section("Watching now") {
+                        LabeledContent("Last recorded decision", value: s.last_decision.map { AdminNavigationPresentation.time($0) } ?? "Unavailable")
                         let enabled = s.watch.filter(\.enabled)
                         let active = enabled.filter { ["LIVE", "FRESH", "SUCCESS", "OBSERVING"].contains(OperationsPresentation.permittedStatus($0.status, snapshotTime: s.generated_at, now: timeline.date)) }
                         LabeledContent("Active", value: "\(active.count)")
@@ -74,14 +96,114 @@ struct AdminAutoTraderView: View {
                 .onAppear { visible = true }.onDisappear { visible = false }
                 .task(id: scenePhase) {
                     guard scenePhase == .active else { return }
-                    await load()
+                    async let initial: Void = load()
+                    if ProcessInfo.processInfo.systemUptime >= Self.nextCheck[AuthSessionCoordinator.shared.sessionGeneration,default: 0] { await verify() }
+                    await refreshBroker()
+                    await initial
                     while !Task.isCancelled {
                         do { try await Task.sleep(for: .seconds(30)) } catch { return }
                         if visible { await load() }
                     }
-                }.refreshable { await load() }
+                }.refreshable { await refreshBroker() }
         }
     }
+    @MainActor private static var nextHistory: [UInt64:TimeInterval] = [:]
+    @MainActor private func readHistory() async {
+        let session = AuthSessionCoordinator.shared
+        let generation = session.sessionGeneration
+        guard !readingOrders, !verifying, !syncing, session.capabilityProfile?.isAdmin == true, session.capabilityProfile?.isBanned == false else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now >= Self.nextHistory[generation,default: 0] else {
+            brokerNotice = "Wait two minutes between order reads."
+            return
+        }
+        Self.nextHistory = [generation:now + 120]
+        readingOrders = true
+        brokerNotice = nil
+        defer { readingOrders = false }
+        history = []
+        do {
+            let token = try await session.validAccessToken()
+            let records = try await APIService.shared.fetchKrakenConnections(accessToken: token).connections
+            for link in records where link.selectable && link.bindingVerified == true {
+                guard session.isCurrentSession(generation), !Task.isCancelled else { return }
+                let result = try? await APIService.shared.readKrakenOrders(link, generation: generation)
+                guard session.isCurrentSession(generation), !Task.isCancelled else { return }
+                guard let result else { history.append(link.connectionName + " · Order read unavailable"); continue }
+                history.append(link.connectionName + " · " + result.received_at)
+                for key in ["working","closed","fills"] {
+                    let status = result.sections[key] ?? "Unavailable"
+                    let rows = result.records.filter { $0.section == key }
+                    history.append(key.capitalized + " · " + (["RETURNED","FIRST_PAGE"].contains(status) ? String(rows.count) + (status == "FIRST_PAGE" ? " on first page" : "") : status))
+                    for row in rows.prefix(5) { history.append("\(row.symbol) · \(row.side) · \(row.status) · \(row.quantity ?? "—")") }
+                }
+            }
+            guard session.isCurrentSession(generation), !Task.isCancelled else { return }
+            if history.isEmpty { history = ["No verified active Kraken connections."] }
+        } catch { if session.isCurrentSession(generation) { history = ["Order history unavailable."] } }
+    }
+    @MainActor private static var nextCheck: [UInt64:TimeInterval] = [:]
+    @MainActor private func verify() async {
+        let session = AuthSessionCoordinator.shared
+        let generation = session.sessionGeneration
+        guard !readingOrders, !verifying, !syncing, scenePhase == .active,
+              session.capabilityProfile?.isAdmin == true, session.capabilityProfile?.isBanned == false else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now >= Self.nextCheck[generation,default: 0] else {
+            brokerNotice = "Wait two minutes between Kraken identity checks."
+            return
+        }
+        Self.nextCheck = [generation:now+120]
+        verifying = true
+        brokerNotice = nil
+        defer { verifying = false }
+        do {
+            let token = try await session.validAccessToken()
+            guard session.isCurrentSession(generation) else { return }
+            let api = APIService.shared
+            let records = try await api.fetchKrakenConnections(accessToken: token).connections.filter(\.reviewable)
+            guard session.isCurrentSession(generation), !Task.isCancelled else { return }
+            let results = try await api.checkSavedKrakenLinks(records, token: token, generation: generation)
+            guard session.isCurrentSession(generation), !Task.isCancelled else { return }
+            evidence = records.map { ($0.displayName ?? $0.connectionName) + " · " + (results[$0.id] ?? "Unverified") }
+            if let pairs = try? await api.fetchKrakenInstruments(accessToken: token), pairs.success, pairs.provider.lowercased() == "kraken", session.isCurrentSession(generation) {
+                evidence.append("Kraken · \(pairs.instruments.count) instruments · \(pairs.freshness)")
+            }
+        } catch {
+            if session.isCurrentSession(generation) { evidence = ["Live verification unavailable. Check account access and retry in two minutes."] }
+        }
+    }
+    @MainActor private func refreshBroker() async {
+        guard !readingOrders, !syncing, !verifying, scenePhase == .active else { return }
+        let session = AuthSessionCoordinator.shared
+        let generation = session.sessionGeneration
+        guard session.capabilityProfile?.isAdmin == true, session.capabilityProfile?.isBanned == false else { return }
+        syncing = true
+        brokerNotice = nil
+        checks = []
+        defer { syncing = false }
+        do {
+            let token = try await session.validAccessToken()
+            guard session.isCurrentSession(generation) else { return }
+            let records = try await APIService.shared.fetchKrakenConnections(accessToken: token).connections.filter(\.selectable)
+            guard session.isCurrentSession(generation), !Task.isCancelled else { return }
+            if records.isEmpty { checks = ["No active Kraken connections. Check broker management."] }
+            for link in records {
+                guard session.isCurrentSession(generation), !Task.isCancelled else { return }
+                let label = link.displayName ?? link.connectionName
+                do {
+                    let result = try await APIService.shared.syncKrakenConnection(connectionId: link.connectionId, accessToken: token)
+                    checks.append(label + " · Last successful read " + (result.brokerTruth?.observed_at ?? "unavailable"))
+                } catch {
+                    guard session.isCurrentSession(generation), !Task.isCancelled else { return }
+                    checks.append(label + " · Last successful sync " + (link.lastSyncAt ?? "unavailable") + " · " + KrakenRecovery.message(error))
+                }
+            }
+            guard session.isCurrentSession(generation), !Task.isCancelled else { return }
+            if !records.isEmpty { await load() }
+        } catch { if session.isCurrentSession(generation) { errorMessage() } }
+    }
+    private func errorMessage() { brokerNotice = "Account refresh unavailable. Check the connection and retry." }
     private func load() async {
         do {
             snapshot = try await APIService.shared.fetchAdminOperations(accessToken: accessToken)
@@ -89,7 +211,10 @@ struct AdminAutoTraderView: View {
             recent = (try? await APIService.shared.fetchBrokerOperationsEvidence(accessToken: accessToken, cursor: nil).events) ?? []
             error = nil
         }
-        catch { snapshot = nil; self.error = "Operations unavailable. No current state inferred." }
+        catch {
+            snapshot = nil
+            self.error = "Watch settings and decisions unavailable. Retry with pull to refresh. Kraken reads are listed separately."
+        }
     }
 }
 

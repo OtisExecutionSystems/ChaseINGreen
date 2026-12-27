@@ -50,9 +50,15 @@ struct KrakenConnectionSummary: Codable, Identifiable {
     let lastSyncAt: String?
     let isActive: Bool
 
+    var bindingVerified: Bool? = nil
+    var selectable: Bool { bindingVerified != false && reviewable }
+    var reviewable: Bool {
+        isActive && ["connected","synced","error"].contains(status.lowercased())
+    }
     var id: String { connectionId }
 
     enum CodingKeys: String, CodingKey {
+        case bindingVerified = "binding_verified"
         case connectionId = "connection_id"
         case connectionName = "connection_name"
         case displayName = "display_name"

@@ -42,6 +42,7 @@ struct TradingWorkspaceView: View {
     @State private var krakenContextValidated = false
     @State private var isKrakenTraderExpanded = false
     @State private var selectedKrakenManagedTrade: LoggedTradeResponse?
+    @State private var syncNotes = [String: String]()
     @State private var krakenSyncTracker = KrakenConnectionSyncTracker()
 
     private var customSymbolSuggestions: [WatchSymbol] {
@@ -336,6 +337,7 @@ struct TradingWorkspaceView: View {
         viewModel.brokerAccounts.filter {
             $0.isActive
                 && $0.normalizedParticipationState == "active"
+                && !WorkspaceAccountPolicy.retired($0.connectionStatus)
                 && !isTerminalAccountStatus($0.accountStatus)
         }
     }
@@ -1308,6 +1310,7 @@ struct TradingWorkspaceView: View {
                     ("Open P/L", selectedKrakenAuthoritativePnl.map(formatMoney) ?? "Unavailable")
                 ])
                 HStack {
+                    Text(syncNotes[connection.connectionId] ?? ("Last successful sync " + (connection.lastSyncAt ?? "unavailable"))).font(.caption)
                     Text(krakenSyncState(for: connection).label)
                         .font(.caption2.bold())
                         .foregroundStyle(
@@ -2030,10 +2033,7 @@ struct TradingWorkspaceView: View {
                 accessToken: accessToken
             )
             guard krakenRosterGeneration == generation else { return }
-            krakenConnections = connectionResponse.connections.filter {
-                $0.isActive && !["disconnected", "disabled"]
-                    .contains($0.status.lowercased())
-            }
+            krakenConnections = connectionResponse.connections.filter(\.selectable)
             krakenContextValidated = true
 
             let storedID = UserDefaults.standard.string(
@@ -2061,6 +2061,9 @@ struct TradingWorkspaceView: View {
             }
             if let chosen {
                 selectKrakenConnection(chosen, reloadWorkspace: false)
+                if isKrakenContext {
+                    Task { await synchronizeKrakenConnection(chosen.connectionId) }
+                }
             }
 
             // Instrument metadata is independent of connection authority. A
@@ -2145,7 +2148,7 @@ struct TradingWorkspaceView: View {
         ) else { return }
         print("[KrakenTrader] connection=...\(connectionID.suffix(8)) action=sync-start")
         do {
-            _ = try await APIService.shared.syncKrakenConnection(
+            let receipt = try await APIService.shared.syncKrakenConnection(
                 connectionId: connectionID,
                 accessToken: accessToken
             )
@@ -2153,9 +2156,11 @@ struct TradingWorkspaceView: View {
             if selectedAccountContextID == connectionID {
                 await loadWorkspace(force: true)
             }
+            syncNotes[connectionID] = "Last successful sync " + (receipt.brokerTruth?.observed_at ?? "time unavailable")
             krakenSyncTracker.complete(connectionID: connectionID)
             print("[KrakenTrader] connection=...\(connectionID.suffix(8)) action=sync-complete")
         } catch {
+            syncNotes[connectionID] = KrakenRecovery.message(error)
             krakenSyncTracker.fail(connectionID: connectionID)
             print("[KrakenTrader] connection=...\(connectionID.suffix(8)) action=sync-failed last-known=preserved")
         }
@@ -2272,6 +2277,7 @@ struct TradingWorkspaceView: View {
     }
 
     private func isTerminalAccountStatus(_ value: String?) -> Bool {
+        if WorkspaceAccountPolicy.retired(value) { return true }
         let normalized = (value ?? "").lowercased()
         return [
             "breached", "closed", "disabled", "expired",

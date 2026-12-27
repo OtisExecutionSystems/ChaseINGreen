@@ -471,19 +471,33 @@ extension APIService {
         )
     }
 
+    @MainActor
     func syncKrakenConnection(
         connectionId: String,
         accessToken: String
     ) async throws -> KrakenSyncResponse {
-        let body = try encode(KrakenConnectionActionRequest(
-            connectionId: connectionId), label: "syncKrakenConnection")
-        let data = try await sendRequest(
-            path: "/crypto-brokers/kraken/sync", method: "POST",
-            accessToken: accessToken, body: body, label: "syncKrakenConnection",
-            expectedAuthGeneration: AuthSessionCoordinator.shared.sessionGeneration
-        )
-        return try decode(KrakenSyncResponse.self, from: data,
-                          label: "syncKrakenConnection")
+        let session = AuthSessionCoordinator.shared
+        let generation = session.sessionGeneration
+        guard let id = UUID(uuidString: connectionId), let current = session.currentAccessToken,
+              !accessToken.isEmpty, APIRefreshKey.ownerScope(accessToken: current) == APIRefreshKey.ownerScope(accessToken: accessToken) else {
+            throw URLError(.userAuthenticationRequired)
+        }
+        return try await KrakenRecovery.read(id, generation: generation) {
+            let token = try await session.validAccessToken()
+            guard session.isCurrentSession(generation) else { throw CancellationError() }
+            let body = try self.encode(KrakenConnectionActionRequest(
+                connectionId: connectionId), label: "syncKrakenConnection")
+            let data = try await self.sendRequest(path: "/crypto-brokers/kraken/sync", method: "POST",
+                accessToken: token, body: body, label: "syncKrakenConnection",
+                expectedAuthGeneration: generation)
+            let result = try self.decode(KrakenSyncResponse.self, from: data, label: "syncKrakenConnection")
+            guard result.success, let link = result.connection, UUID(uuidString: link.connectionId) == id,
+                  link.isActive, let truth = result.brokerTruth, truth.complete,
+                  truth.source == "broker_confirmed", !truth.observed_at.isEmpty else {
+                throw URLError(.badServerResponse)
+            }
+            return result
+        }
     }
 
     func clearMatchTraderLocalCache(
@@ -1387,9 +1401,10 @@ extension APIService {
             struct Link: Decodable {
                 struct Rights: Decodable {
                     let trading_modification_permitted, cancel_permitted, balances_readable: Bool
+                    let open_orders_readable, closed_history_readable, ledger_readable: Bool
                 }
                 struct Funds: Decodable {
-                    struct Asset: Decodable { let asset, available, reserved: String }
+                    struct Asset: Decodable { let asset, total, available, reserved: String }
                     let observed_at: String
                     let assets: [Asset]
                 }
@@ -1398,10 +1413,11 @@ extension APIService {
                 let same_key, same_account: [UUID]
                 let independent: Bool
                 let permissions: Rights?
-                let live_balance: Funds?
+                let live_balance, observation_only: Funds?
             }
             let connections: [Link]
         }
+        let start = ProcessInfo.processInfo.systemUptime
         let data = try await sendRequest(path: "/crypto-brokers/kraken/connections/recheck",
             method: "POST", accessToken: token, label: "Check saved Kraken connections",
             allowsAuthRefresh: false, expectedAuthGeneration: generation)
@@ -1410,6 +1426,11 @@ extension APIService {
         guard links.count == accounts.count, Set(links.map(\.connection_id)) == ids else {
             throw URLError(.badServerResponse)
         }
+        #if DEBUG
+        let readable = links.filter { $0.permissions?.open_orders_readable == true && $0.permissions?.closed_history_readable == true && $0.permissions?.balances_readable == true }
+        print("[Navigation] count=92 included=\(links.count) priced=\(links.filter { ($0.independent && $0.live_balance != nil) || $0.observation_only != nil }.count) excluded=\(links.filter { !$0.same_account.isEmpty }.count) unpriced=\(readable.count) elapsedMs=\((ProcessInfo.processInfo.systemUptime-start)*1000)")
+        fflush(nil)
+        #endif
         var output = [String:String]()
         for row in links {
             guard let link = accounts.first(where: { UUID(uuidString: $0.connectionId) == row.connection_id }),
@@ -1418,18 +1439,80 @@ extension APIService {
             for peer in row.same_key { lines.append("Same API key as …\(peer.uuidString.suffix(8))") }
             for peer in row.same_account { lines.append("Same Kraken account as …\(peer.uuidString.suffix(8))") }
             if let rights = row.permissions {
+                lines.append("Read access · open orders \(rights.open_orders_readable ? "yes" : "no") · history \(rights.closed_history_readable ? "yes" : "no") · ledger \(rights.ledger_readable ? "yes" : "no")")
                 lines.append("Key permissions · balances \(rights.balances_readable ? "yes" : "no") · place \(rights.trading_modification_permitted ? "yes" : "no") · cancel \(rights.cancel_permitted ? "yes" : "no")")
             }
-            if row.independent, row.same_key.isEmpty, row.same_account.isEmpty, let live = row.live_balance {
-                lines.append("Distinct account · Kraken read \(live.observed_at)")
+            if link.bindingVerified != false, row.state == "VERIFIED", row.same_key.isEmpty, row.same_account.isEmpty,
+               let live = row.independent ? row.live_balance : row.observation_only {
+                lines.append(row.independent ? "Distinct account" : "Observation only · separate capital unconfirmed")
+                lines.append("Kraken read \(live.observed_at)")
                 for asset in live.assets {
-                    lines.append("\(asset.asset) · available \(asset.available) · reserved \(asset.reserved)")
+                    lines.append("\(asset.asset) · total \(asset.total) · available \(asset.available) · reserved \(asset.reserved)")
                 }
             } else {
-                lines.append("Separate capital unverified. Do not count this balance.")
+                lines.append("Balance excluded. Review the saved account mapping in broker management.")
             }
             output[link.id] = lines.joined(separator: "\n")
         }
         return output
+    }
+}
+
+@MainActor enum KrakenRecovery {
+    private struct Entry {
+        let task: Task<KrakenSyncResponse, Error>
+        var until: TimeInterval
+    }
+    private static var owner: UInt64?
+    private static var entries = [UUID:Entry]()
+    static func read(_ id: UUID, generation: UInt64,
+                     operation: @escaping @MainActor () async throws -> KrakenSyncResponse) async throws -> KrakenSyncResponse {
+        let session = AuthSessionCoordinator.shared
+        guard session.isCurrentSession(generation) else { throw CancellationError() }
+        if owner != generation {
+            entries.removeAll()
+            owner = generation
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let task: Task<KrakenSyncResponse, Error>
+        if let entry = entries[id], entry.until > now {
+            task = entry.task
+        } else {
+            task = Task {
+                #if DEBUG
+                defer {
+                    print("[Navigation] count=93 elapsedMs=\((ProcessInfo.processInfo.systemUptime-now)*1000)")
+                    fflush(nil)
+                }
+                #endif
+                do {
+                    let result = try await operation()
+                    if owner == generation { entries[id]?.until = ProcessInfo.processInfo.systemUptime + 90 }
+                    return result
+                } catch {
+                    let retry = (error as NSError).userInfo["retry_after_seconds"] as? Double ?? 0
+                    if owner == generation { entries[id]?.until = ProcessInfo.processInfo.systemUptime + max(120, retry) }
+                    throw error
+                }
+            }
+            entries[id] = Entry(task: task, until: .infinity)
+        }
+        let result = await task.result
+        guard session.isCurrentSession(generation), !Task.isCancelled else { throw CancellationError() }
+        return try result.get()
+    }
+
+    static func message(_ error: Error) -> String {
+        let e = error as NSError
+        if let note = e.userInfo["kraken_note"] as? String { return note }
+        switch e.code {
+        case 401: return "Sign in again to refresh this account."
+        case 403: return "Verify account access and Kraken read permissions."
+        case 409: return "Refresh the account list and verify the selected Kraken link."
+        case 429: return "Kraken rate limit reached. Wait for the retry interval."
+        case 502: return "Kraken read failed. Check connection and API read permissions."
+        case 503: return "Sync service unavailable. Retry in two minutes."
+        default: return "Sync unconfirmed. Check connectivity and refresh in two minutes."
+        }
     }
 }

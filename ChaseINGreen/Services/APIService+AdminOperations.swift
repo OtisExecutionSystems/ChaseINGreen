@@ -2,9 +2,22 @@ import Foundation
 
 extension APIService {
     func fetchAdminOperations(accessToken: String) async throws -> AdminOperationsSnapshot {
-        let data = try await sendRequest(path: "/admin/auto-trader/snapshot", method: "GET",
-                                        accessToken: accessToken, label: "adminOperationsSnapshot")
-        return try JSONDecoder().decode(AdminOperationsSnapshot.self, from: data)
+        do {
+            let data = try await sendRequest(path: "/admin/auto-trader/snapshot", method: "GET",
+                                            accessToken: accessToken, label: "adminOperationsSnapshot")
+            let value = try JSONDecoder().decode(AdminOperationsSnapshot.self, from: data)
+            #if DEBUG
+            print("[Navigation] count=94 included=\(value.watch.count) priced=\(value.watch.filter(\.enabled).count) excluded=\(value.feed.events.count) elapsedMs=0")
+            fflush(nil)
+            #endif
+            return value
+        } catch {
+            #if DEBUG
+            print("[Navigation] count=94 statusCode=\((error as NSError).code) included=\(error is DecodingError ? 1 : 0) elapsedMs=0")
+            fflush(nil)
+            #endif
+            throw error
+        }
     }
     func fetchAdminOperationsEvents(accessToken: String, cursor: String) async throws -> OperationsFeed {
         var components = URLComponents()

@@ -549,8 +549,8 @@ struct BrokerRoomView: View {
         visibleAccounts.filter { item.matches($0.broker) }
     }
     private var visibleAccounts: [BrokerAccountResponse] {
-        let unique = WorkspaceAccountPolicy.uniqueIndices(ids: accounts.map { $0.id.uuidString }, verifiedKeys: accounts.map(\.verifiedIdentityKey)).map { accounts[$0] }
-        return unique.filter { account in
+        let current = accounts.filter { account in
+            if !manual(account), WorkspaceAccountPolicy.retired(account.connectionStatus) { return false }
             if RoomBroker.aqua.matches(account.broker), AquaSelection.historical(account.accountStatus) {
                 return false
             }
@@ -559,6 +559,8 @@ struct BrokerRoomView: View {
                 manual: manual(account), connected: !["UNRESOLVED", "UNAVAILABLE"].contains(account.workspaceState ?? "") && (account.brokerConnectionId != nil || account.workspaceState == "BOUND"))
                 && (selectedGroup == "All groups" || groups[account.id.uuidString] == selectedGroup)
         }
+        return WorkspaceAccountPolicy.uniqueIndices(ids: current.map { $0.id.uuidString },
+            verifiedKeys: current.map(\.verifiedIdentityKey)).map { current[$0] }
     }
     private func summary(_ item: RoomBroker) -> String {
         if item == .cryptoApp { return agent.matches(ownerScope) ? "Connected · Read-only" : "Connect Crypto.com App" }
