@@ -78,8 +78,32 @@ internal fun sortedGroups(rows: List<ScanRow>, sort: DiscoverSort): Map<Movement
     return groups
 }
 
-internal fun tickerMatch(query: String, symbol: String, native: String) =
-    query.isEmpty() || symbol.contains(query, true) || (native != symbol && native.contains(query, true))
+internal val DiscoverSort.label get() = if (this == DiscoverSort.Ticker) "Ticker A–Z" else name
+
+// Keep the provider identifier intact. Aliases are for search only.
+private val pairBoundary = Regex("[-_/:. ]")
+private val compactQuotes = setOf("USD", "USDT", "USDC", "EUR", "GBP", "JPY", "CAD", "AUD", "BTC", "ETH", "PERP")
+internal fun tickerRank(query: String, symbol: String, native: String): Int {
+    if (query.isEmpty()) return 0
+    fun rank(value: String): Int {
+        if (value.equals(query, true)) return 0
+        val bitcoin = query.equals("btc",true) && value.startsWith("XBT",true)
+        if (!bitcoin && !value.contains(query,true)) return 3
+        val base = value.substring(0, pairBoundary.find(value)?.range?.first ?: value.length)
+        if (base.equals(query,true) || bitcoin && base.equals("XBT",true)) return 1
+        if ((base.startsWith(query,true) || bitcoin) &&
+            base.drop(query.length).uppercase(Locale.ROOT) in compactQuotes) return 1
+        return 2
+    }
+    return minOf(rank(symbol), rank(native))
+}
+
+internal fun tickerMatch(query: String, symbol: String, native: String) = tickerRank(query,symbol,native) < 3
+
+// Search the entire snapshot before the ten-card preview. Preserve the warmed order within each rank.
+internal fun <T> tickerBands(rows: List<T>, query: String, rank: (T) -> Int): Map<Int,List<T>> =
+    if (query.isEmpty()) mapOf(0 to rows) else rows.groupBy(rank).minus(3)
+
 
 // Continuous spot only. Never bridge a session boundary by guessing exchange hours.
 // Keep the previous authorized midpoint for at most the server's 300-second comparison window.
@@ -125,3 +149,8 @@ internal class DiscoverIndex(private val snapshot: List<List<ScanRow>>, orders: 
         return groups[sort]
     }
 }
+
+internal val publicCatalogs = setOf("kraken","crypto_com","coinbase")
+internal fun MovementInstrument.validListing(deadline: Instant, now: Instant) =
+    now < deadline || (provider in publicCatalogs && movementAccount == null &&
+        movementConnection == null && now < deadline.plusSeconds(270))

@@ -87,7 +87,8 @@ internal fun decodeVenues(batch: JSONObject, broad: List<ScanRow>, now: Instant,
     val rows = (broad + observations).groupBy { it.identity }.values.mapNotNull { it.singleOrNull() }
     require(rows.isNotEmpty() || catalogs.isNotEmpty())
     // Venue-only payloads have independent deadlines. Never extend a quote to the catalog deadline.
-    val refresh = expiry ?: (rows.map { it.expires } + catalogs.map { Instant.parse(epochLabel(it.expires)) }).min()
+    val refresh = listOfNotNull(expiry, rows.minOfOrNull { it.expires },
+        catalogs.minOfOrNull { Instant.parse(epochLabel(it.expires)) }).min()
     return DiscoverBatch(rows, catalogs, refresh)
 }
 

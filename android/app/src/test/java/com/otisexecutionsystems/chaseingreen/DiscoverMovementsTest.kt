@@ -152,4 +152,24 @@ class DiscoverMovementsTest {
         assertFalse(ticket.matchesPerpsAccount("aqua","a","c"))
         assertEquals(ticket, decodeMovements(raw, "aqua_perps", Instant.ofEpochSecond(1015)).unpriced.single())
     }
+    @Test fun exactAndBaseAssetLeadAcrossCompleteCatalog() {
+        for (asset in listOf("BTC","ETH","XRP","SOL")) {
+            val rows = (1..400).map { "COIN${it}_$asset" } + listOf("${asset}USD","${asset}-USD",asset,"${asset}_USDT","OTHER")
+            val bands = tickerBands(rows,asset) { tickerRank(asset.lowercase(),it,it) }
+            assertEquals(listOf(asset), bands[0])
+            assertEquals(listOf("${asset}USD","${asset}-USD","${asset}_USDT"), bands[1])
+            assertEquals(400,bands[2]?.size)
+            assertFalse(bands.containsKey(3))
+        }
+        assertEquals(1,tickerRank("BTC","XBT/USD","XXBTZUSD"))
+        assertEquals(2,tickerRank("BTC","WBTC-USD","WBTCUSD"))
+        assertEquals(0,tickerRank("btc-usd","Bitcoin","BTC-USD"))
+    }
+    @Test fun expiredListingGraceExcludesAccountEvidenceAndExpiredPublicCatalogs() {
+        val item = MovementInstrument("kraken","XBTUSD","BTC/USD","spot","USD",null,null)
+        assertTrue(item.validListing(now,now.plusSeconds(1)))
+        assertFalse(item.validListing(now,now.plusSeconds(270)))
+        assertFalse(item.copy(provider="ibkr").validListing(now,now))
+        assertFalse(item.copy(movementAccount="a",movementConnection="b").validListing(now,now))
+    }
 }

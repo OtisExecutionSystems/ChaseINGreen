@@ -2018,7 +2018,7 @@ private fun TradeHome(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 HomeLink("Positions & performance", "chart") { navigate(ChaseDestination.PORTFOLIO) }
-                if (ChaseAccessPolicy.discoveryResearch(model.customer)) HomeLink("OES Scanner", "discover") { navigate(ChaseDestination.SCANNER) }
+                if (ChaseAccessPolicy.discovery(model.customer)) HomeLink("Discover", "discover") { navigate(ChaseDestination.DISCOVER) }
                 if (ChaseAccessPolicy.discoveryResearch(model.customer)) HomeLink("Recent Opportunities", "discover") { navigate(ChaseDestination.RECENT) }
                 HomeLink("Live Market", "chart") { model.openMarket(selected) }
             }
@@ -2549,9 +2549,13 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
     val loading = sources.any { model.movementLoading[it] == true }
     val listings by remember(owner, sources) { derivedStateOf {
         sources.flatMap {
-            val catalog = model.unpricedCache[it]?.takeIf { cached -> now < cached.first }
-            if (catalog == null) emptyList() else catalog.second +
-                model.movementCache[it].orEmpty().filter { row -> row.expires <= now }.map { row -> row.instrument() }
+            // Only public listing names may survive a transient refresh failure. Quotes and
+            // account-bound instruments retain their own strict validity checks.
+            val catalog = model.unpricedCache[it]?.takeIf { cached ->
+                now < cached.first || (it in publicCatalogs && now < cached.first.plusSeconds(270))
+            }
+            if (catalog == null) emptyList() else (if (now < catalog.first) catalog.second else catalog.second.filter { item -> item.movementAccount == null }.map { item -> item.copy(volume = null) }) +
+                model.movementCache[it].orEmpty().filter { row -> row.expires <= now && (now < catalog.first || row.movementAccount == null) }.map { row -> row.instrument() }
         }
     } }
     var sort by androidx.compose.runtime.saveable.rememberSaveable(owner) { mutableStateOf(DiscoverSort.Movement) }
@@ -2566,9 +2570,9 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
         }
     }
     val noPrices = ordered.values.all { it.isEmpty() }
-    val groups = remember(ordered, query) {
-        if (query.isEmpty()) ordered else ordered.mapValues { (_, rows) ->
-            rows.filter { tickerMatch(query, it.symbol, it.native) }
+    val bands = remember(ordered, query) {
+        ordered.mapValues { (_, rows) ->
+            tickerBands(rows,query) { tickerRank(query,it.symbol,it.native) }
         }
     }
     val alphabetical = remember(listings, sort == DiscoverSort.Volume) {
@@ -2576,8 +2580,8 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
         listings.sortedWith(if (sort == DiscoverSort.Volume)
             compareByDescending<MovementInstrument> { it.volume }.then(ticker) else ticker)
     }
-    val unpriced = remember(alphabetical, query) {
-        if (query.isEmpty()) alphabetical else alphabetical.filter { tickerMatch(query, it.symbol, it.native) }
+    val listingBands = remember(alphabetical, query) {
+        tickerBands(alphabetical,query) { tickerRank(query,it.symbol,it.native) }
     }
     fun trade(row: ScanRow) {
         if (row.current(Instant.now()) && row in model.movementCache[row.provider].orEmpty() &&
@@ -2620,10 +2624,10 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                     event = "discover_exchange"
                     provider = it
                 }
-                DiscoverPicker("Sort", sort.name, DiscoverSort.entries.map { it.name }) {
+                DiscoverPicker("Sort", sort.label, DiscoverSort.entries.map { it.label }) {
                     opened = elapsed()
                     event = "discover_sort"
-                    sort = DiscoverSort.valueOf(it)
+                    sort = DiscoverSort.entries.first { option -> option.label == it }
                 }
             }
             OutlinedTextField(search, {
@@ -2641,21 +2645,24 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                     }, label = { Text(value) })
                 }
             }
-            if (query.isNotEmpty() && !loading && unpriced.isEmpty() && groups.values.all { it.isEmpty() })
+            if (query.isNotEmpty() && !loading && listingBands.isEmpty() && bands.values.all { it.isEmpty() })
                 Text("No matching ticker", color = Color.LightGray)
             if (loading && noPrices) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (!loading && noPrices) Text("No current prices available.", color = Color.LightGray)
         }
+        for (rank in 0..(if (query.isEmpty()) 0 else 2)) {
+        val unpriced = listingBands[rank].orEmpty()
+        val unknown = bands[null]?.get(rank).orEmpty()
         Movement.entries.forEach { group ->
             if (side == "Long" && group != Movement.UP || side == "Short" && group != Movement.DOWN) return@forEach
-            val rows = groups[group].orEmpty()
-            if (rows.isEmpty() && (!groups[null].isNullOrEmpty() || unpriced.isNotEmpty())) return@forEach
+            val rows = bands[group]?.get(rank).orEmpty()
+            if (rows.isEmpty() && (query.isNotEmpty() || unknown.isNotEmpty() || unpriced.isNotEmpty())) return@forEach
             val tint = when (group) {
                 Movement.UP -> Success
                 Movement.FLAT -> Color.LightGray
                 Movement.DOWN -> Color(0xFFFF8585)
             }
-            item(key = group.name) {
+            item(key = "$rank-${group.name}") {
                 Text(group.arrow + "  " + group.title, color = tint, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 if (rows.isEmpty()) Text(if (loading) "…" else "No movements", color = Color.LightGray,
                     modifier = Modifier.padding(vertical = 8.dp))
@@ -2664,14 +2671,13 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                 }
             }
         }
-        val unknown = groups[null].orEmpty()
-        if (unknown.isNotEmpty()) item(key = "unknown") {
+        if (unknown.isNotEmpty()) item(key = "$rank-unknown") {
             Text("Movement unavailable", color = SoftGold)
             DiscoverStrip(unknown, controls, { it.identity }) { row ->
                 MovementTile(row, SoftGold, { trade(row) }) { record(false) }
             }
         }
-        if (unpriced.isNotEmpty()) item(key = "unpriced") {
+        if (unpriced.isNotEmpty()) item(key = "$rank-unpriced") {
             Text("Price unavailable", color = Color.LightGray)
             DiscoverStrip(unpriced, controls, { it.identity }) { listing ->
                 TextButton(onClick = {
@@ -2679,13 +2685,18 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                     val expired = model.movementCache[listing.provider].orEmpty().any {
                         it.expires <= Instant.now() && it.instrument() == listing
                     }
-                    if (cached != null && Instant.now() < cached.first && (listing in cached.second || expired) &&
+                    if (cached != null && listing.validListing(cached.first,Instant.now()) &&
+                        (cached.second.any { it.copy(volume = null) == listing.copy(volume = null) } || expired) &&
                         ChaseAccessPolicy.discovery(model.customer)) {
                         model.movementTicket = listing.copy(volume = null)
                         navigate(ChaseDestination.NEW_TRADE)
                     }
                 }) { Text("${listing.symbol} · — · ${marketSource(listing.provider)} · ${listing.product}") }
             }
+        }
+        }
+        if (ChaseAccessPolicy.discoveryResearch(model.customer)) item(key = "scanner") {
+            HomeLink("OES Scanner", "discover") { navigate(ChaseDestination.SCANNER) }
         }
         if (!loading && noPrices) item {
             TextButton(onClick = { model.loadMovements(sources.singleOrNull(), force = true) }) { Text("Refresh") }
@@ -2726,7 +2737,7 @@ private fun MovementTile(row: ScanRow, tint: Color, open: () -> Unit, firstDraw:
     val time = remember(row.observed, row.receiptOnly) {
         if (row.receiptOnly) "" else movementTime.format(row.observed.atZone(java.time.ZoneId.systemDefault()))
     }
-    val timing = if (row.receiptOnly) "Trade time unknown" else when (row.delivery) {
+    val timing = if (row.receiptOnly) null else when (row.delivery) {
         "delayed" -> "Delayed · $time"
         "informational" -> "Ref · $time"
         else -> "As of $time"
@@ -2768,10 +2779,14 @@ private fun ResearchObservations(model: ChaseModel, navigate: (ChaseDestination)
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, owner, research) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            if (model.discoveryBatch?.expires?.isAfter(Instant.now()) != true) model.loadScreener(researchOnly = true)
             while (true) {
-                delay(15_000)
-                if (model.discoveryBatch?.expires?.isAfter(Instant.now()) == false) model.loadScreener(researchOnly = true)
+                val batch = model.discoveryBatch
+                if (batch == null || !batch.expires.isAfter(Instant.now().plusSeconds(2))) {
+                    model.loadScreener(researchOnly = true)
+                    delay(15_000)
+                } else {
+                    delay((batch.expires.toEpochMilli() - System.currentTimeMillis() - 2000L).coerceIn(1000L, 15000L))
+                }
             }
         }
     }

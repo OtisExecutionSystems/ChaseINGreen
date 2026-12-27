@@ -105,4 +105,8 @@ class DiscoverContractTest {
         data.getJSONArray("market_data").put(ticker().put("native","X").put("bid","1.04"))
         assertTrue(decodeAccount(data,binding,1000.0).quotes.isEmpty())
     }
+    @Test fun catalogDeadlineCanPrecedeBroadBatchExpiry() {
+        val data = batch().put("expires_at",Instant.ofEpochSecond(1300).toString()).put("venue_observations",JSONArray())
+        assertEquals(Instant.ofEpochSecond(1200),ChaseApi().decodeMarket(data,at).expires)
+    }
 }
