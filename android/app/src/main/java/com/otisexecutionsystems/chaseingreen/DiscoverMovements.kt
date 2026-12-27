@@ -154,3 +154,15 @@ internal val publicCatalogs = setOf("kraken","crypto_com","coinbase")
 internal fun MovementInstrument.validListing(deadline: Instant, now: Instant) =
     now < deadline || (provider in publicCatalogs && movementAccount == null &&
         movementConnection == null && now < deadline.plusSeconds(270))
+
+// A changing price or volume must not invalidate a tap. Revalidate the exact listing,
+// including provider, contract, product and owner binding. Never copy a quote to a ticket.
+internal fun MovementInstrument.resolveTicket(
+    deadline: Instant, now: Instant, prices: List<ScanRow>, unpriced: List<MovementInstrument>
+): MovementInstrument? {
+    if (!validListing(deadline,now)) return null
+    val target = copy(volume = null)
+    val priced = prices.any { it.identity == identity && it.instrument() == target }
+    val listed = unpriced.any { it.identity == identity && it.copy(volume = null) == target }
+    return target.takeIf { priced || listed }
+}

@@ -2583,12 +2583,13 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
     val listingBands = remember(alphabetical, query) {
         tickerBands(alphabetical,query) { tickerRank(query,it.symbol,it.native) }
     }
-    fun trade(row: ScanRow) {
-        if (row.current(Instant.now()) && row in model.movementCache[row.provider].orEmpty() &&
-            ChaseAccessPolicy.discovery(model.customer)) {
-            model.movementTicket = row.instrument()
-            navigate(ChaseDestination.NEW_TRADE)
-        }
+    fun trade(instrument: MovementInstrument) {
+        if (model.customer?.userId != owner || !ChaseAccessPolicy.discovery(model.customer)) return
+        val catalog = model.unpricedCache[instrument.provider] ?: return
+        val ticket = instrument.resolveTicket(catalog.first, Instant.now(),
+            model.movementCache[instrument.provider].orEmpty(), catalog.second) ?: return
+        model.movementTicket = ticket
+        navigate(ChaseDestination.NEW_TRADE)
     }
     var opened by remember(owner) { mutableStateOf(model.discoverOpened.takeIf { it > 0L } ?: elapsed()) }
     var event by remember(owner) { mutableStateOf("discover_first_movement") }
@@ -2651,49 +2652,40 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
             if (!loading && noPrices) Text("No current prices available.", color = Color.LightGray)
         }
         for (rank in 0..(if (query.isEmpty()) 0 else 2)) {
-        val unpriced = listingBands[rank].orEmpty()
-        val unknown = bands[null]?.get(rank).orEmpty()
-        Movement.entries.forEach { group ->
-            if (side == "Long" && group != Movement.UP || side == "Short" && group != Movement.DOWN) return@forEach
-            val rows = bands[group]?.get(rank).orEmpty()
-            if (rows.isEmpty() && (query.isNotEmpty() || unknown.isNotEmpty() || unpriced.isNotEmpty())) return@forEach
-            val tint = when (group) {
-                Movement.UP -> Success
-                Movement.FLAT -> Color.LightGray
-                Movement.DOWN -> Color(0xFFFF8585)
-            }
-            item(key = "$rank-${group.name}") {
-                Text(group.arrow + "  " + group.title, color = tint, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-                if (rows.isEmpty()) Text(if (loading) "…" else "No movements", color = Color.LightGray,
-                    modifier = Modifier.padding(vertical = 8.dp))
-                else DiscoverStrip(rows, controls, { it.identity }) { row ->
-                    MovementTile(row, tint, { trade(row) }) { record(true) }
+            val unpriced = listingBands[rank].orEmpty()
+            val unknown = bands[null]?.get(rank).orEmpty()
+            Movement.entries.forEach { group ->
+                if (side == "Long" && group != Movement.UP || side == "Short" && group != Movement.DOWN) return@forEach
+                val rows = bands[group]?.get(rank).orEmpty()
+                if (rows.isEmpty() && (query.isNotEmpty() || unknown.isNotEmpty() || unpriced.isNotEmpty())) return@forEach
+                val tint = when (group) {
+                    Movement.UP -> Success
+                    Movement.FLAT -> Color.LightGray
+                    Movement.DOWN -> Color(0xFFFF8585)
+                }
+                item(key = "$rank-${group.name}") {
+                    Text(group.arrow + "  " + group.title, color = tint, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    if (rows.isEmpty()) Text(if (loading) "…" else "No movements", color = Color.LightGray,
+                        modifier = Modifier.padding(vertical = 8.dp))
+                    else DiscoverStrip(rows, controls, { it.identity }) { row ->
+                        MovementTile(row, tint, { trade(row.instrument()) }) { record(true) }
+                    }
                 }
             }
-        }
-        if (unknown.isNotEmpty()) item(key = "$rank-unknown") {
-            Text("Movement unavailable", color = SoftGold)
-            DiscoverStrip(unknown, controls, { it.identity }) { row ->
-                MovementTile(row, SoftGold, { trade(row) }) { record(false) }
+            if (unknown.isNotEmpty()) item(key = "$rank-unknown") {
+                Text("Movement unavailable", color = SoftGold)
+                DiscoverStrip(unknown, controls, { it.identity }) { row ->
+                    MovementTile(row, SoftGold, { trade(row.instrument()) }) { record(false) }
+                }
             }
-        }
-        if (unpriced.isNotEmpty()) item(key = "$rank-unpriced") {
-            Text("Price unavailable", color = Color.LightGray)
-            DiscoverStrip(unpriced, controls, { it.identity }) { listing ->
-                TextButton(onClick = {
-                    val cached = model.unpricedCache[listing.provider]
-                    val expired = model.movementCache[listing.provider].orEmpty().any {
-                        it.expires <= Instant.now() && it.instrument() == listing
+            if (unpriced.isNotEmpty()) item(key = "$rank-unpriced") {
+                Text("Price unavailable", color = Color.LightGray)
+                DiscoverStrip(unpriced, controls, { it.identity }) { listing ->
+                    TextButton(onClick = { trade(listing) }) {
+                        Text("${listing.symbol} · — · ${marketSource(listing.provider)} · ${listing.product}")
                     }
-                    if (cached != null && listing.validListing(cached.first,Instant.now()) &&
-                        (cached.second.any { it.copy(volume = null) == listing.copy(volume = null) } || expired) &&
-                        ChaseAccessPolicy.discovery(model.customer)) {
-                        model.movementTicket = listing.copy(volume = null)
-                        navigate(ChaseDestination.NEW_TRADE)
-                    }
-                }) { Text("${listing.symbol} · — · ${marketSource(listing.provider)} · ${listing.product}") }
+                }
             }
-        }
         }
         if (ChaseAccessPolicy.discoveryResearch(model.customer)) item(key = "scanner") {
             HomeLink("OES Scanner", "discover") { navigate(ChaseDestination.SCANNER) }

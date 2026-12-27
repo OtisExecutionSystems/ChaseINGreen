@@ -172,4 +172,15 @@ class DiscoverMovementsTest {
         assertFalse(item.copy(provider="ibkr").validListing(now,now))
         assertFalse(item.copy(movementAccount="a",movementConnection="b").validListing(now,now))
     }
+    @Test fun changingQuoteCannotChangeInstrumentOrAccountOnTap() {
+        val item = row.instrument().copy(movementAccount="a",movementConnection="b")
+        val fresh = row.copy(identity=item.identity, movementAccount="a", movementConnection="b",price=5.0)
+        val end=now.plusSeconds(10)
+        assertEquals(item,item.resolveTicket(end,now,listOf(fresh),emptyList()))
+        assertEquals(item,item.resolveTicket(end,now,emptyList(),listOf(item.copy(volume=42.0))))
+        assertNull(item.resolveTicket(end,now,listOf(fresh.copy(movementAccount="other")),emptyList()))
+        assertNull(item.resolveTicket(end,now,emptyList(),listOf(item.copy(native="other"))))
+        assertNull(item.resolveTicket(end,now,emptyList(),emptyList()))
+        assertNull(item.resolveTicket(end,end,listOf(fresh),emptyList()))
+    }
 }
