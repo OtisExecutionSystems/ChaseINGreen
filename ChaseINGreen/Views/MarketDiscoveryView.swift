@@ -231,13 +231,13 @@ struct MarketDiscoveryView: View {
             .onDisappear { feed.visible = false }
             .frame(maxWidth: 1040)
             #if DEBUG
-            .background(DiscoverDraw(feed: feed, key: controls, loaded: groups.contains { $0.id < 3 }))
+            .background(DiscoverDraw(feed: feed, key: controls, loaded: groups.contains { $0.kind < 3 }))
             #endif
         }
     }
 
     private func strip(_ group: DiscoverStrip) -> some View {
-        let tint: Color = group.id == 0 ? .green : group.id == 2 ? .red : .secondary
+        let tint: Color = group.kind == 0 ? .green : group.kind == 2 ? .red : .secondary
         let full = expanded.contains(group.id)
         return VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -251,7 +251,18 @@ struct MarketDiscoveryView: View {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 8) {
                     ForEach(group.rows.prefix(full ? group.rows.count : 10)) { item in
-                        Button { selected = item } label: {
+                        Button {
+                            guard session.capabilityProfile?.canUseMarketDiscovery == true,
+                                  feed.owner == session.sessionGeneration,
+                                  let source = DiscoverSource(rawValue: item.quote.provider),
+                                  let latest = feed.snapshots[source] else { return }
+                            selected = [latest.up, latest.flat, latest.down, latest.unknown].lazy
+                                .compactMap { group in group.first {
+                                    $0.id == item.id && $0.quote.symbol == item.quote.symbol &&
+                                    $0.quote.currency == item.quote.currency && $0.quote.accountId == item.quote.accountId &&
+                                    $0.quote.connectionId == item.quote.connectionId
+                                } }.first
+                        } label: {
                             DiscoverTile(item: item, tint: tint, volume: feed.order == .volume)
                         }.buttonStyle(.plain).accessibilityIdentifier("discover-" + item.id)
                     }

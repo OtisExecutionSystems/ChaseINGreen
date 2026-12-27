@@ -22,12 +22,13 @@ final class DiscoverStripTests: XCTestCase {
     }
     func testFullCatalogAndPriority() throws {
         let f = try feed((0..<205).map { "ZZ\($0)-USD" } + ["ETH-BTC", "WBTC-USD", "BTC-USD", "BTC", "XRP-USD"])
-        let g = try feed(["BTCUSD"],source:.robinhood)
+        let g = try feed(["BTCUSD","XBT-USD","BTCUSD-PERP"],source:.robinhood)
         for order in DiscoverOrder.allCases {
             let strips = DiscoverStrip.groups([f,g],query:" btc ",order:order,direction:"Both")
             XCTAssertEqual(strips.first?.rows.first?.quote.symbol,"BTC")
-            let symbols = try XCTUnwrap(strips.first { $0.id == 0 }).rows.map { $0.quote.symbol }
-            XCTAssertEqual(Set(symbols.prefix(2)),["BTC-USD","BTCUSD"])
+            let symbols = try XCTUnwrap(strips.first { $0.kind == 0 }).rows.map { $0.quote.symbol }
+            XCTAssertEqual(Set(symbols),["BTC-USD","BTCUSD","XBT-USD","BTCUSD-PERP"])
+            XCTAssertEqual(Set(strips.last!.rows.map { $0.quote.symbol }),["ETH-BTC","WBTC-USD"])
             XCTAssertEqual(symbols.count,4)
         }
         for search in ["ETH","XRP","ZZ204","btc-usd"] {
