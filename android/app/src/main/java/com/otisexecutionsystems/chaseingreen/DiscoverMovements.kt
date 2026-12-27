@@ -33,7 +33,10 @@ internal fun ScanRow.percentLabel(): String {
     return sign + if (magnitude < 0.01) "<0.01%" else String.format(Locale.US, "%.2f%%", magnitude)
 }
 
-internal fun ScanRow.usdLabel(): String = java.text.NumberFormat.getCurrencyInstance(Locale.US).apply {
+// NumberFormat is mutable and expensive to construct on the first visible frame.
+private val usdFormatter = ThreadLocal.withInitial { java.text.NumberFormat.getCurrencyInstance(Locale.US) }
+
+internal fun ScanRow.usdLabel(): String = requireNotNull(usdFormatter.get()).apply {
     maximumFractionDigits = if (price >= 1) 2 else 10
 }.format(price).let { if (it == "$0.00" && price > 0) "<$0.0000000001" else it }
 
@@ -107,5 +110,18 @@ internal class SpotReferences {
         }
         previous = next
         return result
+    }
+}
+
+// Immutable permutations of a single authorized snapshot. Expiration only removes
+// prices from these groups. The listing remains in the unpriced strip.
+internal class DiscoverIndex(private val snapshot: List<List<ScanRow>>, orders: List<DiscoverSort>) {
+    private val groups = snapshot.flatten().let { rows ->
+        orders.associateWith { sortedGroups(rows, it) }
+    }
+
+    fun select(current: List<List<ScanRow>>, sort: DiscoverSort): Map<Movement?, List<ScanRow>>? {
+        if (current.size != snapshot.size || current.indices.any { current[it] !== snapshot[it] }) return null
+        return groups[sort]
     }
 }

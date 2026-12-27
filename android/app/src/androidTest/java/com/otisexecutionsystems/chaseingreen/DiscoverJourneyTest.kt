@@ -89,7 +89,7 @@ class DiscoverJourneyTest {
         compose.onNodeWithText("Short").performClick()
         compose.onNodeWithText("SYM10").assertIsDisplayed()
         compose.onNodeWithText("Movement unavailable").assertIsDisplayed()
-        val strip = compose.onNode(hasScrollToIndexAction() and hasAnyChild(hasText("—")))
+        val strip = compose.onNode(hasScrollToIndexAction() and hasAnyChild(hasText("—", substring = true)))
         strip.performScrollToIndex(10)
         compose.onNodeWithText("View All (12)").performScrollTo().performClick()
         strip.performScrollToIndex(11)

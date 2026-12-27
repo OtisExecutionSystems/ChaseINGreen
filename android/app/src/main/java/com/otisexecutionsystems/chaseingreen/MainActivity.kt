@@ -24,6 +24,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -886,6 +890,34 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
     val movementRetry = mutableMapOf<String, Long>()
     private var movementScope = Job()
     private var spotReferences = SpotReferences()
+    private val indexes = mutableMapOf<String, DiscoverIndex>()
+    private var combinedIndexJob: Job? = null
+
+    // Publish prices first. Warm future control changes off the UI thread.
+    private fun indexCatalog(source: String, session: Job) {
+        val rows = movementCache[source] ?: return
+        indexes.remove(source)
+        if (rows.size >= 32) viewModelScope.launch {
+            val index = withContext(Dispatchers.Default) { DiscoverIndex(listOf(rows), DiscoverSort.entries) }
+            if (session === movementScope && movementCache[source] === rows) indexes[source] = index
+        }
+        indexes.remove("All")
+        combinedIndexJob?.cancel()
+        combinedIndexJob = viewModelScope.launch {
+            delay(100) // Coalesce providers arriving in the same burst.
+            val snapshots = movementProviders.map { movementCache[it].orEmpty() }
+            val index = withContext(Dispatchers.Default) {
+                DiscoverIndex(snapshots, listOf(DiscoverSort.Movement))
+            }
+            if (session === movementScope) indexes["All"] = index
+        }
+    }
+
+    fun discoverGroups(sources: List<String>, sort: DiscoverSort): Map<Movement?, List<ScanRow>> {
+        val snapshots = sources.map { movementCache[it].orEmpty() }
+        return indexes[sources.singleOrNull() ?: "All"]?.select(snapshots, sort)
+            ?: sortedGroups(snapshots.flatten(), sort)
+    }
     val unpricedCache = mutableStateMapOf<String, Pair<Instant, List<MovementInstrument>>>()
     var movementTicket by mutableStateOf<MovementInstrument?>(null)
 
@@ -944,10 +976,11 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                             unpricedCache[source] = now.plusSeconds(30) to catalog.unpriced
                             movementCache[source] = rows
                             movementArrival = now
+                            indexCatalog(source, session)
                             movementRetry[source] = elapsed() + if (rows.isEmpty()) 15000L else 10000L
                             if (BuildConfig.DISCOVER_ACCEPTANCE) android.util.Log.i("CigDiscoverQA",
                                 "provider=$source catalog=${rows.size + catalog.unpriced.size} current=${rows.size} " +
-                                "changes=${rows.count { it.movement() != null }} requestMs=${elapsed()-start} " +
+                                "changes=${rows.count { it.movement() != null }} volume=${rows.count { it.volume != null }} requestMs=${elapsed()-start} " +
                                 "receiptOnly=${rows.count { it.receiptOnly }} " +
                                 "oldestObservationMs=${rows.filterNot { it.receiptOnly }.maxOfOrNull { now.toEpochMilli()-it.observed.toEpochMilli() }}")
                         } catch (cancel: CancellationException) { throw cancel }
@@ -956,6 +989,9 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                             if (session === movementScope) {
                                 if (error is AccessDenied) {
                                     if (source == "robinhood") spotReferences = SpotReferences()
+                                    indexes.remove(source)
+                                    indexes.remove("All")
+                                    combinedIndexJob?.cancel()
                                     movementCache.remove(source)
                                     unpricedCache.remove(source)
                                 }
@@ -986,6 +1022,8 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         unpricedCache.clear()
         spotReferences = SpotReferences()
         movementArrival = Instant.EPOCH
+        combinedIndexJob?.cancel()
+        indexes.clear()
         movementCache.clear()
         movementRetry.clear()
         movementLoading.clear()
@@ -2378,10 +2416,6 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
     val providers = remember { listOf("All") + movementProviders.map(::marketSource) }
     val sources = remember(provider) { movementProviders.filter { provider == "All" || marketSource(it) == provider } }
     val loading = sources.any { model.movementLoading[it] == true }
-    val live by remember(owner, sources) { derivedStateOf {
-        // A fresh receipt can post between timer ticks. Render it immediately.
-        movementRows(sources.flatMap { model.movementCache[it].orEmpty() }, maxOf(now, model.movementArrival))
-    } }
     val listings by remember(owner, sources) { derivedStateOf {
         sources.flatMap {
             val catalog = model.unpricedCache[it]?.takeIf { cached -> now < cached.first }
@@ -2393,7 +2427,14 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
     var search by androidx.compose.runtime.saveable.rememberSaveable(owner) { mutableStateOf("") }
     val query = search.trim()
     val controls = remember(provider, query, sort) { Triple(provider, query, sort) }
-    val ordered = remember(live, sort) { sortedGroups(live, sort) }
+    val ordered by remember(owner, sources, sort) {
+        val snapshot = derivedStateOf { model.discoverGroups(sources, sort) }
+        derivedStateOf {
+            val clock = maxOf(now, model.movementArrival)
+            snapshot.value.mapValues { (_, rows) -> movementRows(rows, clock) }
+        }
+    }
+    val noPrices = ordered.values.all { it.isEmpty() }
     val groups = remember(ordered, query) {
         if (query.isEmpty()) ordered else ordered.mapValues { (_, rows) ->
             rows.filter { tickerMatch(query, it.symbol, it.native) }
@@ -2471,8 +2512,8 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
             }
             if (query.isNotEmpty() && !loading && unpriced.isEmpty() && groups.values.all { it.isEmpty() })
                 Text("No matching ticker", color = Color.LightGray)
-            if (loading && live.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (!loading && live.isEmpty()) Text("No current prices available.", color = Color.LightGray)
+            if (loading && noPrices) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (!loading && noPrices) Text("No current prices available.", color = Color.LightGray)
         }
         Movement.entries.forEach { group ->
             if (side == "Long" && group != Movement.UP || side == "Short" && group != Movement.DOWN) return@forEach
@@ -2515,7 +2556,7 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                 }) { Text("${listing.symbol} · — · ${marketSource(listing.provider)} · ${listing.product}") }
             }
         }
-        if (!loading && live.isEmpty()) item {
+        if (!loading && noPrices) item {
             TextButton(onClick = { model.loadMovements(sources.singleOrNull(), force = true) }) { Text("Refresh") }
         }
     }
@@ -2528,11 +2569,12 @@ private fun <T> DiscoverStrip(rows: List<T>, controls: Triple<String, String, Di
     // Keep the lazy layout and its reusable slots across control changes.
     // Background updates retain the first visible identity and its pixel offset.
     val state = androidx.compose.foundation.lazy.rememberLazyListState()
-    var previous by remember { mutableStateOf(controls) }
+    val previous = remember { mutableStateOf(controls) }
     LaunchedEffect(controls) {
-        if (previous != controls) {
-            previous = controls
-            state.scrollToItem(0)
+        if (previous.value != controls) {
+            previous.value = controls
+            if (state.firstVisibleItemIndex != 0 || state.firstVisibleItemScrollOffset != 0)
+                state.scrollToItem(0)
         }
     }
     LazyRow(state = state, horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
@@ -2564,13 +2606,21 @@ private fun MovementTile(row: ScanRow, tint: Color, open: () -> Unit, firstDraw:
     }
     Column(Modifier.then(measure).widthIn(min = 140.dp).clip(RoundedCornerShape(12.dp))
         .background(Surface).clickable(onClick = open).padding(horizontal = 12.dp, vertical = 8.dp)) {
-        Text(row.symbol, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (row.midpoint) "Mid $price" else price, color = SoftGold)
-            Text(percent, color = tint, fontWeight = FontWeight.Bold)
+        val base = LocalTextStyle.current
+        BasicText(row.symbol, style = base.copy(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp))
+        val quote = remember(price, row.midpoint, percent, tint) {
+            buildAnnotatedString {
+                append(if (row.midpoint) "Mid $price" else price)
+                append("  ")
+                withStyle(SpanStyle(color = tint, fontWeight = FontWeight.Bold)) { append(percent) }
+            }
         }
-        Text(listOfNotNull(marketSource(row.provider), row.product, timing).joinToString(" · "), color = Color.LightGray, fontSize = 12.sp)
-        if (row.movement() != null) Text(row.reference(), color = Color.LightGray, fontSize = 12.sp)
+        BasicText(quote, style = base.copy(color = SoftGold))
+        val detail = remember(row, timing) {
+            val label = listOfNotNull(marketSource(row.provider), row.product, timing).joinToString(" \u00b7 ")
+            if (row.movement() == null) label else label + "\n" + row.reference()
+        }
+        BasicText(detail, style = base.copy(color = Color.LightGray, fontSize = 12.sp))
     }
 }
 

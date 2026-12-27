@@ -120,4 +120,19 @@ class DiscoverMovementsTest {
             batchExpiry=now.plusSeconds(310))).momentum)
         assertEquals(-2.0, compare(later.copy(momentum=-2.0)).momentum!!, 0.0)
     }
+
+    @Test fun indexedOrdersMatchFallbackAndNeverCrossSnapshots() {
+        val rows = listOf(row.copy(symbol="ABC", momentum=null), row.copy(momentum=-2.0),
+            row.copy(symbol="ZZZ", momentum=3.0, volume=44.0))
+        val index = DiscoverIndex(listOf(rows), DiscoverSort.entries)
+        for (order in DiscoverSort.entries) {
+            assertEquals(sortedGroups(rows, order), index.select(listOf(rows), order))
+            assertNull(index.select(listOf(rows.toList()), order))
+            assertNull(index.select(emptyList(), order))
+        }
+        val limited = DiscoverIndex(listOf(rows), listOf(DiscoverSort.Movement))
+        assertNull(limited.select(listOf(rows), DiscoverSort.Volume))
+        assertEquals("$1.25", row.copy(price=1.25).usdLabel())
+        assertEquals("$0.000013", row.usdLabel())
+    }
 }
