@@ -10,8 +10,8 @@ import OSLog
 final class APIService {
     static let shared = APIService()
 
-    // Share the authentication and retry path below, without queuing market
-    // snapshots behind account requests or persisting private catalog data.
+    // Reuse the profile connection for public snapshots. Isolate the slower
+    // private catalogs, preserving the same authentication and retry checks.
     private static let movementSession: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
@@ -1370,7 +1370,7 @@ final class APIService {
 
         do {
             try checkExpectedSession()
-            let transport = label == "discoverMovements" ? Self.movementSession : URLSession.shared
+            let transport = label == "discoverPrivateMovements" ? Self.movementSession : URLSession.shared
             if label == "discoverMovements" { request.networkServiceType = .responsiveData }
             var (data, response) = try await transport.data(for: request)
             span?.received(response)

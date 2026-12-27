@@ -5,6 +5,8 @@ struct BrokerInstrumentContext: Equatable {
     let accountID: String?
     let connectionID: String?
     let providerPair: String?
+    let product: String?
+    let quoteCurrency: String?
     let canonicalSymbol: String
     let canonicalAsset: String?
     let displayName: String
@@ -16,7 +18,9 @@ struct BrokerInstrumentContext: Equatable {
         canonicalSymbol: String,
         canonicalAsset: String?,
         displayName: String,
-        accountID: String? = nil
+        accountID: String? = nil,
+        product: String? = nil,
+        quoteCurrency: String? = nil
     ) {
         let cleanProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanSymbol = canonicalSymbol.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -26,13 +30,19 @@ struct BrokerInstrumentContext: Equatable {
         self.provider = cleanProvider
         self.connectionID = connectionID
         self.providerPair = providerPair
+        self.product = product
+        self.quoteCurrency = quoteCurrency
         self.canonicalSymbol = cleanSymbol
         self.canonicalAsset = canonicalAsset
         self.displayName = displayName
     }
 
     func cacheKey(principal: String, timeframe: String = "quote") -> String {
-        [principal, provider, connectionID ?? "", accountID ?? "", providerPair ?? canonicalSymbol, timeframe]
+        var identity = [principal, provider, connectionID ?? "", accountID ?? "", providerPair ?? canonicalSymbol, timeframe]
+        if product != nil || quoteCurrency != nil {
+            identity.append(contentsOf: [product ?? "", quoteCurrency ?? ""])
+        }
+        return identity
             .map { "\($0.utf8.count):\($0)" }.joined(separator: "|")
     }
 
