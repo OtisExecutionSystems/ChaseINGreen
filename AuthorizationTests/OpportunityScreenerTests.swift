@@ -305,3 +305,35 @@ extension OpportunityScreenerTests {
             instruments: quotes, executionAuthority: true), source: .kraken))
     }
 }
+
+extension OpportunityScreenerTests {
+    func testProviderWireScopeAndFreshness() throws {
+        let account = UUID(), connection = UUID()
+        for source in DiscoverSource.providers {
+            let id = source == .ibkr ? "123" : "TEST"
+            var quote: [String: Any] = ["provider": source.rawValue, "native": id, "symbol": "TEST",
+                "currency": "USD", "product": source == .ibkr ? "stock" : (source == .aqua_perps ? "perpetual" : "spot"), "price": 2,
+                "change_pct": -0.5, "observed": 90, "expires": 100, "execution_authority": false]
+            if !source.isPublicMarket {
+                quote["account_id"] = account.uuidString
+                quote["connection_id"] = connection.uuidString
+            }
+            func decode() throws -> MovementSnapshot {
+                let data = try JSONSerialization.data(withJSONObject: ["provider": source.rawValue,
+                    "candidates": [], "instruments": [quote], "execution_authority": false] as [String: Any])
+                return try MovementSnapshot.decodeProvider(data, source: source)
+            }
+            let item = try XCTUnwrap(decode().down.first)
+            XCTAssertEqual(item.quote.accountId, source.isPublicMarket ? nil : account)
+            XCTAssertEqual(item.quote.connectionId, source.isPublicMarket ? nil : connection)
+            XCTAssertEqual(item.quote.native, id)
+            XCTAssertEqual(item.freshness(Date(timeIntervalSince1970: 100)), "Stale")
+            quote["execution_authority"] = true
+            XCTAssertThrowsError(try decode())
+            quote["execution_authority"] = false
+            quote["account_id"] = account.uuidString
+            quote["connection_id"] = nil
+            XCTAssertThrowsError(try decode())
+        }
+    }
+}

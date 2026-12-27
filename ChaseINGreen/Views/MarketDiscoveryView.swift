@@ -47,8 +47,7 @@ import SwiftUI
         await withTaskGroup(of: Void.self) { group in
             for provider in DiscoverSource.providers.sorted(by: { $0.isPublicMarket && !$1.isPublicMarket }) {
                 group.addTask(priority: provider.isPublicMarket ? .userInitiated : .utility) {
-                    // Give each public request a transport slot before private catalog reads.
-                    if !provider.isPublicMarket { try? await Task.sleep(for: .milliseconds(180)) }
+                    // Independent transports let private catalogs start without a timer.
                     await self.poll(provider, token, generation)
                 }
             }
@@ -125,11 +124,9 @@ import SwiftUI
         let query = source.rawValue + (foreground && (source == .match_trader || source == .robinhood) ? "&selected=true" : "")
         let bytes = try await APIService.shared.sendRequest(
             path: "/opportunity-screener/market/movements?provider=" + query,
-            method: "GET", accessToken: token, label: "discoverMovements", timeoutInterval: 12,
+            method: "GET", accessToken: token, label: source.isPublicMarket ? "discoverMovements" : "discoverPrivateMovements", timeoutInterval: 12,
             expectedAuthGeneration: generation)
-        let decoder = JSONDecoder()
-        decoder.keyDecodingStrategy = .convertFromSnakeCase
-        return try MovementSnapshot(decoder.decode(MovementSnapshot.Payload.self, from: bytes), source: source)
+        return try MovementSnapshot.decodeProvider(bytes, source: source)
     }
 }
 
@@ -242,7 +239,7 @@ struct MarketDiscoveryView: View {
                 accountKey: exact?.id.uuidString,
                 instrumentContext: BrokerInstrumentContext(provider: q.provider, connectionID: exact?.brokerConnectionId,
                     providerPair: q.native, canonicalSymbol: q.symbol, canonicalAsset: nil, displayName: q.native,
-                    accountID: exact?.id.uuidString), followsTradeAlerts: false)
+                    accountID: exact?.id.uuidString, product: q.product, quoteCurrency: q.currency), followsTradeAlerts: false)
         }
     }
 }

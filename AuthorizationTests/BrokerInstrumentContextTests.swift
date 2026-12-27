@@ -42,3 +42,15 @@ final class BrokerInstrumentContextTests: XCTestCase {
         }
     }
 }
+
+extension BrokerInstrumentContextTests {
+    func testDiscoverQuoteScopeIncludesContractAndSettlement() throws {
+        func key(_ product: String, _ currency: String) throws -> String {
+            try XCTUnwrap(BrokerInstrumentContext(provider: "crypto_com", connectionID: nil,
+                providerPair: "PAIR", canonicalSymbol: "PAIR", canonicalAsset: nil,
+                displayName: "PAIR", product: product, quoteCurrency: currency)).cacheKey(principal: "user")
+        }
+        XCTAssertNotEqual(try key("PERPETUAL", "USD"), try key("CCY_PAIR", "USD"))
+        XCTAssertNotEqual(try key("PERPETUAL", "USD"), try key("PERPETUAL", "USDT"))
+    }
+}

@@ -655,8 +655,27 @@ struct MovementSnapshot: Sendable {
         let executionAuthority: Bool
         var accountId, connectionId: UUID?
         var delivery, basis: String?
+
+        enum CodingKeys: String, CodingKey {
+            case native, symbol, currency, product, provider, price, observed, expires, delivery, basis
+            case changePct = "change_pct"
+            case accountId = "account_id"
+            case connectionId = "connection_id"
+            case executionAuthority = "execution_authority"
+        }
     }
+    // Only the seven provider feeds have an empty candidate array. Keep
+    // their wire keys explicit to avoid transforming every key of every quote.
+    static func decodeProvider(_ bytes: Data, source: DiscoverSource) throws -> Self {
+        guard DiscoverSource.providers.contains(source) else { throw URLError(.cannotParseResponse) }
+        return try Self(JSONDecoder().decode(Payload.self, from: bytes), source: source)
+    }
+
     struct Payload: Decodable {
+        enum CodingKeys: String, CodingKey {
+            case provider, candidates, instruments
+            case executionAuthority = "execution_authority"
+        }
         let provider: String
         let candidates: [MarketScan.Row]
         let instruments: [Quote]
@@ -709,6 +728,7 @@ struct MovementSnapshot: Sendable {
               (q.accountId == nil) == (q.connectionId == nil),
               !source.isPublicMarket || q.accountId == nil,
               ![DiscoverSource.coinbase, .robinhood].contains(source) || q.product == "spot",
+              source != .aqua_perps || q.product == "perpetual",
               source != .ibkr || (q.native.allSatisfy({ $0.isASCII && $0.isNumber }) && q.native.count <= 20),
               source != .kraken || (q.currency == "USD" && q.product == "spot") else {
             throw URLError(.cannotParseResponse)
