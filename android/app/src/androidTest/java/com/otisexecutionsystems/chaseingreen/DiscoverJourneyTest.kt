@@ -50,22 +50,22 @@ class DiscoverJourneyTest {
         compose.onNodeWithText("Sort ·",substring=true).performClick()
         compose.onNodeWithText("Volume").performClick()
         compose.onNodeWithText("Search ticker").performTextInput("native6")
-        compose.onNodeWithText("TEST6").assertIsDisplayed()
-        compose.onNodeWithText("TEST0").assertDoesNotExist()
+        compose.onNodeWithText("TEST6\n", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("TEST0\n", substring = true).assertDoesNotExist()
         compose.onNode(hasSetTextAction()).performTextClearance()
         compose.onNode(hasSetTextAction()).performImeAction()
         compose.onNodeWithText("Long").performClick()
-        compose.onNodeWithText("EVEN0").assertDoesNotExist()
-        compose.onNodeWithText("TEST0").assertIsDisplayed()
+        compose.onNodeWithText("EVEN0\n", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("TEST0\n", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Short").performClick()
-        compose.onNodeWithText("FALL0").assertIsDisplayed()
-        compose.onNodeWithText("TEST0").assertDoesNotExist()
+        compose.onNodeWithText("FALL0\n", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("TEST0\n", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Both").performClick()
-        compose.onNodeWithText("EVEN0").assertIsDisplayed()
+        compose.onNodeWithText("EVEN0\n", substring = true).assertIsDisplayed()
         movementProviders.forEachIndexed { index, source ->
             compose.onNodeWithText("Exchange ·",substring=true).performClick()
             compose.onNodeWithText(marketSource(source)).performScrollTo().performClick()
-            compose.onNodeWithText("TEST$index").performClick()
+            compose.onNodeWithText("TEST$index\n", substring = true).performClick()
             compose.onNodeWithText("Quick Trade Entry").assertIsDisplayed()
             compose.onNodeWithText(if (index == 0) "12345" else "NATIVE$index").performScrollTo().assertIsDisplayed()
             compose.runOnIdle {
@@ -87,15 +87,15 @@ class DiscoverJourneyTest {
         model.movementCache["kraken"] = rows
         compose.setContent { ChaseTheme { DiscoverOpportunities(model) {} } }
         compose.onNodeWithText("Short").performClick()
-        compose.onNodeWithText("SYM10").assertIsDisplayed()
+        compose.onNodeWithText("SYM10\n", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Movement unavailable").assertIsDisplayed()
         val strip = compose.onNode(hasScrollToIndexAction() and hasAnyChild(hasText("—", substring = true)))
         strip.performScrollToIndex(10)
         compose.onNodeWithText("View All (12)").performScrollTo().performClick()
         strip.performScrollToIndex(11)
-        compose.onNodeWithText("SYM21").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("SYM21\n", substring = true).performScrollTo().assertIsDisplayed()
         compose.runOnIdle { model.movementCache["kraken"] = rows.map { it.copy(price=2.0) } }
-        compose.onNodeWithText("SYM21").assertIsDisplayed().performClick()
+        compose.onNodeWithText("SYM21\n", substring = true).assertIsDisplayed().performClick()
         compose.runOnIdle { check(model.movementTicket == rows.last().instrument()) }
     }
 }

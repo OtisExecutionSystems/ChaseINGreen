@@ -193,7 +193,9 @@ internal val movementProviders = listOf("ibkr", "robinhood", "crypto_com", "matc
 
 internal val foregroundProviders = setOf("match_trader", "robinhood")
 
-internal fun ScanRow.priceLabel() = if (currency == "USD") usdLabel()
+internal fun ScanRow.priceLabel() = if (provider == "aqua_perps" && delivery == "mark" && currency == "USD")
+    "Mark " + usdLabel()
+    else if (currency == "USD") usdLabel()
     else java.math.BigDecimal.valueOf(price).stripTrailingZeros().toPlainString() + " " + currency
 
 internal fun ScanRow.matchesSide(side: String) = when (side) {
@@ -209,6 +211,11 @@ internal data class MovementInstrument(
 ) {
     val identity = listOf(provider, native, product, currency).joinToString("\u001f")
 }
+
+internal fun MovementInstrument.matchesPerpsAccount(broker: String, account: String, connection: String?) =
+    provider == "aqua_perps" && product.equals("perpetual", true) &&
+        (broker.equals("aquaperps", true) || broker.equals("aqua_perps", true)) &&
+        (movementAccount == null || (movementAccount == account && movementConnection == connection))
 
 internal fun ScanRow.instrument() = MovementInstrument(requireNotNull(provider), native, symbol,
     requireNotNull(product), currency, movementAccount, movementConnection)
@@ -258,7 +265,11 @@ internal fun decodeMovements(body: org.json.JSONObject, provider: String, now: I
             require(validWindow(at, received, end, now.seconds(), ttl))
             val change = (item.opt("change_pct") as? Number)?.toDouble()?.takeIf { it.isFinite() }
             prices += ScanRow(listing.symbol, item.price("price"), Instant.ofEpochMilli((at * 1000).toLong()), Instant.ofEpochMilli((end * 1000).toLong()),
-                true, if (item.opt("delivery") == "delayed") "delayed" else "informational",
+                true, when {
+                    provider == "aqua_perps" && item.opt("delivery") == "mark" -> "mark"
+                    item.opt("delivery") == "delayed" -> "delayed"
+                    else -> "informational"
+                },
                 null, null, null, null, null, change,
                 provider = provider, native = native, product = product, currency = currency,
                 movementAccount = account, movementConnection = connection,

@@ -2590,7 +2590,7 @@ private val movementTime = java.time.format.DateTimeFormatter.ofPattern("HH:mm")
 @Composable
 private fun MovementTile(row: ScanRow, tint: Color, open: () -> Unit, firstDraw: (() -> Unit)?) {
     val view = androidx.compose.ui.platform.LocalView.current
-    val price = remember(row.price, row.currency) { row.priceLabel() }
+    val price = remember(row.price, row.currency, row.provider, row.delivery) { row.priceLabel() }
     val percent = remember(row.momentum) { row.percentLabel() }
     val time = remember(row.observed, row.receiptOnly) {
         if (row.receiptOnly) "" else movementTime.format(row.observed.atZone(java.time.ZoneId.systemDefault()))
@@ -2604,24 +2604,25 @@ private fun MovementTile(row: ScanRow, tint: Color, open: () -> Unit, firstDraw:
         drawContent()
         view.post { firstDraw() }
     }
-    Column(Modifier.then(measure).widthIn(min = 140.dp).clip(RoundedCornerShape(12.dp))
-        .background(Surface).clickable(onClick = open).padding(horizontal = 12.dp, vertical = 8.dp)) {
-        val base = LocalTextStyle.current
-        BasicText(row.symbol, style = base.copy(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp))
-        val quote = remember(price, row.midpoint, percent, tint) {
-            buildAnnotatedString {
-                append(if (row.midpoint) "Mid $price" else price)
-                append("  ")
-                withStyle(SpanStyle(color = tint, fontWeight = FontWeight.Bold)) { append(percent) }
+    val text = remember(row, timing, tint) {
+        buildAnnotatedString {
+            withStyle(SpanStyle(color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)) {
+                append(row.symbol)
+            }
+            append("\n")
+            withStyle(SpanStyle(color = SoftGold)) { append(if (row.midpoint) "Mid $price" else price) }
+            append("  ")
+            withStyle(SpanStyle(color = tint, fontWeight = FontWeight.Bold)) { append(percent) }
+            withStyle(SpanStyle(color = Color.LightGray, fontSize = 12.sp)) {
+                append("\n")
+                append(listOfNotNull(marketSource(row.provider), row.product, timing).joinToString(" \u00b7 "))
+                if (row.movement() != null) append("\n" + row.reference())
             }
         }
-        BasicText(quote, style = base.copy(color = SoftGold))
-        val detail = remember(row, timing) {
-            val label = listOfNotNull(marketSource(row.provider), row.product, timing).joinToString(" \u00b7 ")
-            if (row.movement() == null) label else label + "\n" + row.reference()
-        }
-        BasicText(detail, style = base.copy(color = Color.LightGray, fontSize = 12.sp))
     }
+    BasicText(text, Modifier.then(measure).widthIn(min = 140.dp).clip(RoundedCornerShape(12.dp))
+        .background(Surface).clickable(onClick = open).padding(horizontal = 12.dp, vertical = 8.dp),
+        style = LocalTextStyle.current)
 }
 
 
@@ -2817,6 +2818,7 @@ internal fun NewTradeEntry(model: ChaseModel) {
                 ticket.movementConnection != account.connectionId)) return@filter false
         when (ticket?.provider) {
             null -> true
+            "aqua_perps" -> ticket.matchesPerpsAccount(account.broker, account.id, account.connectionId)
             "match_trader" -> RoomBroker.AQUA.matches(account.broker)
             "ibkr" -> RoomBroker.IBKR.matches(account.broker)
             else -> account.broker.equals(ticket.provider, true)

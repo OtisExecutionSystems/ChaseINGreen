@@ -135,4 +135,21 @@ class DiscoverMovementsTest {
         assertEquals("$1.25", row.copy(price=1.25).usdLabel())
         assertEquals("$0.000013", row.usdLabel())
     }
+
+    @Test fun perpsMarkIsReceiptBoundAndCannotSelectMatchTrader() {
+        val raw = org.json.JSONObject("""{"provider":"aqua_perps","execution_authority":false,"instruments":[
+            {"provider":"aqua_perps","native":"TEST","symbol":"TEST","product":"perpetual","currency":"USD",
+             "account_id":"a","connection_id":"c","received":1000,"expires":1015,"price":25,
+             "delivery":"mark","execution_authority":false}]}""")
+        val mark = decodeMovements(raw, "aqua_perps", Instant.ofEpochSecond(1001)).prices.single()
+        assertTrue(mark.receiptOnly)
+        assertEquals("Mark $25.00", mark.priceLabel())
+        assertNull(mark.movement())
+        val ticket = mark.instrument()
+        assertTrue(ticket.matchesPerpsAccount("aquaperps","a","c"))
+        assertFalse(ticket.matchesPerpsAccount("aquaperps","a","other"))
+        assertFalse(ticket.matchesPerpsAccount("match_trader","a","c"))
+        assertFalse(ticket.matchesPerpsAccount("aqua","a","c"))
+        assertEquals(ticket, decodeMovements(raw, "aqua_perps", Instant.ofEpochSecond(1015)).unpriced.single())
+    }
 }
