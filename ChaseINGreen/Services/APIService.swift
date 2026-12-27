@@ -1467,7 +1467,15 @@ final class APIService {
                 if state == "PERSISTENCE_UNCONFIRMED" || state == "LOCAL_FAILURE" {
                     userInfo["kraken_note"] = "Server could not save or confirm the broker read. Keep your API key and contact support."
                 } else if stage == "PERMISSIONS" {
-                    userInfo["kraken_note"] = "Check Kraken API authentication and funds, open orders and history read permissions."
+                    let upstream = detail["upstream"] as? [String:Any]
+                    let codes = (upstream?["error_codes"] as? [String] ?? []).joined(separator: " ").lowercased()
+                    if codes.contains("rate limit") || codes.contains("nonce") {
+                        userInfo["kraken_note"] = "Kraken temporarily rejected the read. Wait two minutes before refreshing."
+                    } else if codes.contains("missing:") || codes.contains("permission denied") {
+                        userInfo["kraken_note"] = "Check funds, open orders and history read permissions in Kraken."
+                    } else {
+                        userInfo["kraken_note"] = "Kraken could not confirm access. Verify identity and retry in two minutes."
+                    }
                 }
                 #if DEBUG
                 let sqlIndex = ["42501","23505","23503","40001","40P01","55P03","57014"].firstIndex(of: detail["sqlstate"] as? String ?? "")

@@ -11,6 +11,7 @@ struct AdminAutoTraderView: View {
     @State private var readingOrders = false
     @State private var brokerNotice: String?
     @State private var history = [String]()
+    @State private var catalog: String?
     @State private var evidence = [String]()
     @State private var checks = [String]()
     @State private var pendingCount: Int?
@@ -46,11 +47,23 @@ struct AdminAutoTraderView: View {
                     Button(readingOrders ? "Reading orders…" : "Read open orders and history") { Task { await readHistory() } }
                         .disabled(verifying || syncing || readingOrders)
                     if let brokerNotice { Text(brokerNotice).font(.caption).foregroundStyle(.orange) }
-                    ForEach(evidence, id: \.self) { account in
-                        Text(account).font(.caption).fixedSize(horizontal: false, vertical: true).privacySensitive()
+                    if let catalog { Text(catalog).font(.caption) }
+                    ForEach(evidence.indices, id: \.self) { index in
+                        let parts = evidence[index].split(separator: "\n", maxSplits: 1)
+                        if parts.count == 2 {
+                            DisclosureGroup(String(parts[0])) {
+                                Text(String(parts[1])).font(.caption).fixedSize(horizontal: false, vertical: true)
+                            }.privacySensitive()
+                        } else {
+                            Text(evidence[index]).font(.caption).privacySensitive()
+                        }
                     }
-                    if !history.isEmpty { Text(history.joined(separator: "\n")).font(.caption).privacySensitive() }
-                    ForEach(checks.indices, id: \.self) { Text(checks[$0]).font(.caption) }
+                    if !history.isEmpty {
+                        DisclosureGroup("Latest order results") {
+                            Text(history.joined(separator: "\n")).font(.caption).fixedSize(horizontal: false, vertical: true)
+                        }.privacySensitive()
+                    }
+                    if !checks.isEmpty { Text(checks.joined(separator: "\n\n")).font(.caption).privacySensitive() }
                 }
                 if let error { Section { Text(error).foregroundStyle(.orange) } }
                 Section("Owner actions") { NavigationLink(pendingCount.map { "\($0) Pending Actions" } ?? "Pending Actions · Check status") { AdminPendingActionsView() } }
@@ -100,14 +113,18 @@ struct AdminAutoTraderView: View {
                 .task(id: scenePhase) {
                     guard scenePhase == .active else { return }
                     async let initial: Void = load()
-                    if ProcessInfo.processInfo.systemUptime >= Self.nextCheck[AuthSessionCoordinator.shared.sessionGeneration,default: 0] { await verify() }
-                    await refreshBroker()
-                    await initial
+                    async let market: Void = loadCatalog()
                     #if DEBUG
-                    if ProcessInfo.processInfo.arguments.contains("--verify-kraken-reads"), !Task.isCancelled, scenePhase == .active {
-                        await readHistory()
-                    }
+                    let audit = ProcessInfo.processInfo.arguments.contains("--verify-kraken-reads")
+                    if audit, !Task.isCancelled, scenePhase == .active { await readHistory() }
+                    let readOnly = audit && ProcessInfo.processInfo.arguments.contains("--observations-only")
+                    #else
+                    let readOnly = false
                     #endif
+                    if !Task.isCancelled, ProcessInfo.processInfo.systemUptime >= Self.nextCheck[AuthSessionCoordinator.shared.sessionGeneration,default: 0] { await verify() }
+                    if !Task.isCancelled, !readOnly { await refreshBroker() }
+                    await initial
+                    await market
                     while !Task.isCancelled {
                         do { try await Task.sleep(for: .seconds(30)) } catch { return }
                         if visible { await load() }
@@ -179,15 +196,28 @@ struct AdminAutoTraderView: View {
             let results = try await api.checkSavedKrakenLinks(records, token: token, generation: generation)
             guard session.isCurrentSession(generation), !Task.isCancelled else { return }
             evidence = records.map { ($0.displayName ?? $0.connectionName) + " · " + (results[$0.id] ?? "Unverified") }
+            if records.isEmpty { evidence = ["No active Kraken connections."] }
+            if checks.isEmpty {
+                checks = records.filter(\.selectable).map { ($0.displayName ?? $0.connectionName) + " · Last saved sync " + ($0.lastSyncAt ?? "unavailable") }
+            }
+        } catch {
+            if session.isCurrentSession(generation) { evidence = ["Live verification unavailable. Check account access and retry in two minutes."] }
+        }
+    }
+    @MainActor private func loadCatalog() async {
+        let now = ProcessInfo.processInfo.systemUptime
+        let session = AuthSessionCoordinator.shared
+        let generation = session.sessionGeneration
+        let api = APIService.shared
+        if let token = try? await session.validAccessToken(), session.isCurrentSession(generation),
+           session.capabilityProfile?.isAdmin == true, session.capabilityProfile?.isBanned == false {
             if let pairs = try? await api.fetchKrakenInstruments(accessToken: token), pairs.success, pairs.provider.lowercased() == "kraken", session.isCurrentSession(generation) {
                 #if DEBUG
                 print("[Navigation] count=98 included=\(pairs.instruments.count) elapsedMs=\((ProcessInfo.processInfo.systemUptime-now)*1000)")
                 fflush(nil)
                 #endif
-                evidence.append("Kraken · \(pairs.instruments.count) instruments · \(pairs.freshness)")
+                catalog = "Kraken · \(pairs.instruments.count) instruments · \(pairs.freshness)"
             }
-        } catch {
-            if session.isCurrentSession(generation) { evidence = ["Live verification unavailable. Check account access and retry in two minutes."] }
         }
     }
     @MainActor private func refreshBroker() async {

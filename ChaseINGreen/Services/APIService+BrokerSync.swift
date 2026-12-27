@@ -1448,7 +1448,12 @@ extension APIService {
             if link.bindingVerified == true, row.state == "VERIFIED", legacyOnly, row.same_account.isEmpty,
                let live = row.independent ? row.live_balance : row.observation_only {
                 lines.append(row.independent ? "Distinct account" : "Observation only · separate capital unconfirmed")
-                lines.append("Kraken read \(live.observed_at)")
+                lines[0] += " · \(live.assets.count) assets"
+                lines.insert("Kraken read \(live.observed_at)", at: 1)
+                let usd = live.assets.filter { ["USD", "ZUSD"].contains($0.asset) }
+                if usd.count == 1, let cash = usd.first {
+                    lines.insert("Available USD for spot before fees · \(cash.available)", at: 2)
+                }
                 #if DEBUG
                 if ProcessInfo.processInfo.arguments.contains("--verify-kraken-reads") {
                     struct SecondRead: Decodable {
