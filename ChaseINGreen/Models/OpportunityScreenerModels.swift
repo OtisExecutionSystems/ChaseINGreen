@@ -686,7 +686,7 @@ struct MovementSnapshot: Sendable {
         let instruments: [Quote]
         let executionAuthority: Bool
     }
-    struct Item: Identifiable, Sendable {
+    final class Item: Identifiable, Sendable {
         let quote: Quote
         let stock: MarketScan.Row?
         let id, tickerKey, nativeKey, baseKey, nativeBase: String
@@ -773,7 +773,7 @@ enum DiscoverOrder: String, CaseIterable, Sendable {
     case movement = "Movement", ticker = "Ticker A–Z", price = "Price", volume = "Volume"
 }
 
-struct DiscoverStrip: Identifiable {
+struct DiscoverStrip: Identifiable, Sendable {
     let id: Int
     let rows: [MovementSnapshot.Item]
     var kind: Int { id % 5 }

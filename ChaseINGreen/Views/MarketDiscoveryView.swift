@@ -10,6 +10,46 @@ import SwiftUI
         if let source { return [snapshots[source]].compactMap { $0 } }
         return DiscoverSource.providers.compactMap { snapshots[$0] }
     }
+    // Retain an index of immutable references only. A snapshot change
+    // invalidates both its own index and All before the next native draw.
+    private var warm = [DiscoverSource?: [DiscoverStrip]]()
+    private var preparations = [DiscoverSource?: Task<Void, Never>]()
+    private func clearIndexes() {
+        preparations.values.forEach { $0.cancel() }
+        preparations.removeAll()
+        warm.removeAll()
+    }
+
+    private func reindex(_ provider: DiscoverSource) {
+        for key in [Optional(provider), nil] {
+            preparations[key]?.cancel()
+            warm[key] = nil
+            let inputs = (key.map { [$0] } ?? DiscoverSource.providers).compactMap { snapshots[$0] }
+            guard !inputs.isEmpty else { continue }
+            preparations[key] = Task { [weak self] in
+                guard !Task.isCancelled else { return }
+                let sorted = await Task.detached(priority: .utility) {
+                    DiscoverStrip.groups(inputs, query: "", order: .movement, direction: "Both")
+                }.value
+                guard !Task.isCancelled else { return }
+                self?.warm[key] = sorted
+                self?.preparations[key] = nil
+            }
+        }
+    }
+
+    func groups(_ batches: [MovementSnapshot], order: DiscoverOrder) -> [DiscoverStrip] {
+        guard !batches.isEmpty else { return [] }
+        if search.isEmpty, order == .movement, let ready = warm[source] {
+            switch direction {
+            case "Long": return ready.filter { $0.kind == 0 }
+            case "Short": return ready.filter { $0.kind == 2 }
+            default: return ready
+            }
+        }
+        return DiscoverStrip.groups(batches, query: search, order: order, direction: direction)
+    }
+
     @Published private(set) var direction = "Both"
     // Interrupt only idle waits. Never cancel or duplicate a broker read on selection.
     private var idle = [DiscoverSource: Task<Void, Never>]()
@@ -19,6 +59,7 @@ import SwiftUI
     private(set) var owner: UInt64?
     private var denied = false
     func clear() {
+        clearIndexes()
         snapshots.removeAll()
         failed.removeAll()
         source = nil
@@ -104,6 +145,7 @@ import SwiftUI
                 #endif
                 if source == nil || provider == source { objectWillChange.send() }
                 snapshots[provider] = value
+                reindex(provider)
                 if failed.contains(provider) { failed.remove(provider) }
             } catch {
                 guard !Task.isCancelled, auth.isCurrentSession(generation) else { return }
@@ -115,6 +157,7 @@ import SwiftUI
                 #endif
                 if e.domain == "APIService" && e.code == 401 {
                     denied = true
+                    clearIndexes()
                     snapshots.removeAll()
                     failed = Set(DiscoverSource.providers)
                     return
@@ -122,6 +165,7 @@ import SwiftUI
                 if source == nil || provider == source { objectWillChange.send() }
                 if !provider.isPublicMarket || (e.domain == "APIService" && [403,404].contains(e.code)) {
                     snapshots.removeValue(forKey: provider)
+                    reindex(provider)
                 }
                 failed.insert(provider)
             }
@@ -173,8 +217,7 @@ struct MarketDiscoveryView: View {
             let volume = batches.contains { batch in
                 [batch.up, batch.flat, batch.down, batch.unknown].contains { $0.contains { $0.sortableVolume != nil } }
             }
-            let groups = DiscoverStrip.groups(batches, query: feed.search, order: volume ? feed.order : .movement,
-                                               direction: feed.direction)
+            let groups = feed.groups(batches, order: volume ? feed.order : .movement)
             VStack(spacing: 10) {
                 HStack {
                     #if os(iOS)
@@ -218,7 +261,7 @@ struct MarketDiscoveryView: View {
                         }
                         ForEach(groups) { group in strip(group) }
                     }.padding(.vertical, 4)
-                }.id(controls)
+                }.id([feed.source?.rawValue ?? "All", feed.search, feed.order.rawValue])
             }
             .onChange(of: controls) { _, _ in expanded.removeAll() }
             .padding(.horizontal)
