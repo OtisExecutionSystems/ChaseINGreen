@@ -177,16 +177,26 @@ struct MarketDiscoveryView: View {
                                                direction: feed.direction)
             VStack(spacing: 10) {
                 HStack {
+                    #if os(iOS)
+                    Text("Exchange").font(.caption).foregroundStyle(.secondary)
+                    #endif
                     Picker("Exchange", selection: Binding(get: { feed.source }, set: feed.select)) {
                         Text("All").tag(DiscoverSource?.none)
                         ForEach(DiscoverSource.providers, id: \.self) { Text($0.title).tag(Optional($0)) }
                     }.accessibilityIdentifier("discover-exchange")
+                    #if os(iOS)
+                    Spacer(minLength: 0)
+                    Text("Sort").font(.caption).foregroundStyle(.secondary)
+                    #endif
                     Picker("Sort", selection: Binding(get: { volume ? feed.order : .movement }, set: { feed.order = $0 })) {
                         ForEach(DiscoverOrder.allCases.filter { volume || $0 != .volume }, id: \.self) {
                             Text($0.rawValue).tag($0)
                         }
                     }.accessibilityIdentifier("discover-sort")
                 }.pickerStyle(.menu)
+                #if os(iOS)
+                .labelsHidden().lineLimit(1).minimumScaleFactor(0.75)
+                #endif
                 HStack {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("Search ticker", text: $feed.search)

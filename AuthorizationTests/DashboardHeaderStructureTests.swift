@@ -42,5 +42,10 @@ extension DashboardHeaderStructureTests {
         XCTAssertTrue(shell.contains("emergencyTopStrip"))
         XCTAssertTrue(shell.contains("canUseDiscovery == true"))
         XCTAssertTrue(shell.contains("OES Scanner"))
+        let start = try XCTUnwrap(shell.range(of: "private var headerStatsSection:"))
+        let links = shell[start.upperBound...]
+        XCTAssertTrue(links.contains("selectDiscover(true)"))
+        XCTAssertTrue(links.contains("canUseMarketDiscovery == true"))
+        XCTAssertFalse(links.contains("OpportunityScreenerView("))
     }
 }

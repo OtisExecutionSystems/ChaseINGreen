@@ -1031,6 +1031,11 @@ struct DashboardView: View {
                                      tradeSymbol: dashboard.selectedSymbol.tradeSymbol, accessToken: dashboard.accessToken,
                                      broker: dashboard.activeBrokerForWorkspace, accountKey: dashboard.activeAccountKeyForWorkspace)
                 } label: { Label("Charts, analysis & planning", systemImage: "chart.xyaxis.line") }
+                if session.capabilityProfile?.canUseDiscovery == true {
+                    NavigationLink { OpportunityScreenerView(accessToken: dashboard.accessToken) } label: {
+                        Label("OES Scanner · diagnostics", systemImage: "scope")
+                    }
+                }
                 Button("Record trade / journal", systemImage: "square.and.pencil") { dashboard.showingQuickEntry = true }
                 NavigationLink { TradingCalendarView(accessToken: dashboard.accessToken, accountKey: dashboard.activeAccountKeyForWorkspace) } label: {
                     Label("Journal, calendar & performance", systemImage: "calendar")
@@ -1058,11 +1063,9 @@ struct DashboardView: View {
             } label: {
                 Label("Positions & performance", systemImage: "chart.line.uptrend.xyaxis")
             }
-            if discoverySession.capabilityProfile?.canUseDiscovery == true {
-                NavigationLink {
-                    OpportunityScreenerView(accessToken: accessToken)
-                } label: {
-                    Label("OES Scanner", systemImage: "scope")
+            if discoverySession.capabilityProfile?.canUseMarketDiscovery == true {
+                Button { selectDiscover(true) } label: {
+                    Label("Discover opportunities", systemImage: "binoculars")
                 }
             }
         }.tint(AppTheme.gold)
@@ -1266,12 +1269,6 @@ struct DashboardView: View {
     
     private var selectedWatchlistShortcutSection: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if AuthSessionCoordinator.shared.capabilityProfile?.canUseMarketDiscovery == true {
-            Button { selectDiscover(true) } label: {
-                Label("Discover opportunities", systemImage: "binoculars")
-            }
-            }
-
             HStack {
                 sectionTitle("Selected Watchlist")
 
