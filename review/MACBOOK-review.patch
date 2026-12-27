@@ -1,0 +1,245 @@
+diff --git a/ChaseINGreen/Views/AdminAutoTraderView.swift b/ChaseINGreen/Views/AdminAutoTraderView.swift
+index 9c1d2ba..0a89948 100644
+--- a/ChaseINGreen/Views/AdminAutoTraderView.swift
++++ b/ChaseINGreen/Views/AdminAutoTraderView.swift
+@@ -3,6 +3,7 @@ import SwiftUI
+ struct AdminAutoTraderView: View {
+     let accessToken: String
+     @Environment(\.scenePhase) private var scenePhase
++    @ObservedObject private var activeSession = AuthSessionCoordinator.shared
+     @State private var visible = false
+     @State private var snapshot: AdminOperationsSnapshot?
+     @State private var error: String?
+@@ -107,6 +108,13 @@ struct AdminAutoTraderView: View {
+                     NavigationLink("Selected Trade Viewer") { ScrollView { AdminTraderCockpit(accessToken: accessToken).padding() }.navigationTitle("Trade Viewer") }
+                     NavigationLink("Trade Intelligence") { TradeIntelligenceCenterView(accessToken: accessToken) }
+                 }
++                if EpisodeReplayAccess.permits(activeSession.capabilityProfile) {
++                    Section("Monitoring") {
++                        NavigationLink("Select monitoring account") {
++                            OwnerRegistryView(accessToken: accessToken, generation: activeSession.sessionGeneration)
++                        }
++                    }
++                }
+                 Section("Advanced") { NavigationLink("Evidence, source coverage & watch preferences") { AdvancedAdminOperationsView(accessToken: accessToken) } }
+             }.navigationTitle("Auto Trader").appInlineNavigationTitle()
+                 .onAppear { visible = true }.onDisappear { visible = false }
+diff --git a/ChaseINGreen/Views/AdvancedAdminOperationsView.swift b/ChaseINGreen/Views/AdvancedAdminOperationsView.swift
+index 098586d..1e39efa 100644
+--- a/ChaseINGreen/Views/AdvancedAdminOperationsView.swift
++++ b/ChaseINGreen/Views/AdvancedAdminOperationsView.swift
+@@ -10,6 +10,7 @@ struct AdvancedAdminOperationsView: View {
+     @State private var cursor: String?
+     @State private var busy = false
+     @State private var dirty = false
++    @State private var confirmation: String?
+     @State private var error: String?
+     @State private var selected: String?
+     @State private var visible = false
+@@ -25,6 +26,7 @@ struct AdvancedAdminOperationsView: View {
+                 Text("Auto Trader").font(.largeTitle.bold())
+                 Text("Account truth, market coverage and recorded decisions. Observation only.").foregroundStyle(.secondary)
+                 if let error { Text(error).foregroundStyle(.orange) }
++                if let confirmation { Text(confirmation).foregroundStyle(AppTheme.gold) }
+                 if let s = snapshot {
+                     system(s, at: context.date)
+                     section("ACCOUNT TRUTH") {
+@@ -91,7 +93,7 @@ struct AdvancedAdminOperationsView: View {
+                         ForEach($watch) { $item in
+                             DisclosureGroup {
+                                 Toggle("\(item.group) · \(item.label)", isOn: $item.enabled)
+-                                    .onChange(of: item.enabled) { _, _ in dirty = true }
++                                    .disabled(busy).onChange(of: item.enabled) { _, _ in dirty = true; confirmation = nil }
+                                 Text("\(item.support) · \(OperationsPresentation.permittedStatus(item.status, snapshotTime: s.generated_at, now: context.date)) · Trading: disabled").font(.caption)
+                                 Text("\(item.provider ?? "Source unresolved") / \(item.provider_symbol ?? "symbol unresolved")").font(.caption)
+                                 if let hint = item.catalog_symbol, item.support == "UNSUPPORTED" {
+@@ -101,7 +103,7 @@ struct AdvancedAdminOperationsView: View {
+                                 Text("Next observation: \(item.next_observation ?? "NOT SCHEDULED")").font(.caption2)
+                                 Text(item.reason).font(.caption2).foregroundStyle(.secondary)
+                                 Stepper("Priority \(item.priority)", value: $item.priority, in: 0...100)
+-                                    .onChange(of: item.priority) { _, _ in dirty = true }
++                                    .disabled(busy).onChange(of: item.priority) { _, _ in dirty = true; confirmation = nil }
+                                 Button("Inspect \(item.label)") { selected = s.observation?.rows.contains(where: { $0.instrument == item.id }) == true ? item.id : item.market_id }
+                                 Text("Attempt: \(item.last_attempt ?? "NEVER") · Last success: \(item.last_success ?? "NEVER")").font(.caption2)
+                                 Text("Last failure: \(item.last_failure ?? "NONE RECORDED") · \(item.failure_category ?? "—")").font(.caption2)
+@@ -117,7 +119,7 @@ struct AdvancedAdminOperationsView: View {
+                             .buttonStyle(.borderedProminent).disabled(!dirty || busy)
+                         if dirty { Text("Unsaved preferences — automatic snapshot refresh paused.").font(.caption) }
+                     }
+-                    section("SCANNER — BROAD DISCOVERY") {
++                    section("OES Scanner · broad discovery") {
+                         Text("Configured \(s.scanner.configured) · Observed \(s.scanner.observed) · Ranked \(s.scanner.ranked) · Stale \(s.scanner.stale)")
+                         Text("Attempted: \(s.scanner.attempted.map(String.init) ?? "UNKNOWN") · Failed: \(s.scanner.failed.map(String.init) ?? "UNKNOWN")").font(.caption)
+                         Text(s.scanner.attempt_note).font(.caption2)
+@@ -331,12 +333,38 @@ struct AdvancedAdminOperationsView: View {
+         } catch { snapshot = nil; self.error = "Operations unavailable or access denied. No current state inferred." }
+     }
+     @MainActor private func save() async {
+-        guard !busy, let snapshot else { return }
++        let session = AuthSessionCoordinator.shared
++        let generation = session.sessionGeneration
++        guard !busy, dirty, let original = snapshot, !original.trading_enabled,
++              EpisodeReplayAccess.permits(session.capabilityProfile) else { return }
++        let requested = watch
+         busy = true
++        confirmation = nil
++        defer { busy = false }
+         do {
+-            try await APIService.shared.saveAdminWatch(accessToken: accessToken, revision: snapshot.revision, items: watch)
+-            dirty = false; busy = false; await load()
+-        } catch { busy = false; self.error = "Preferences not saved. Refresh/reopen to resolve a conflict; no automatic write retry." }
++            try await APIService.shared.saveAdminWatch(accessToken: accessToken, revision: original.revision, items: requested)
++            guard session.isCurrentSession(generation), !Task.isCancelled else { return }
++            let result = try await APIService.shared.fetchAdminOperations(accessToken: accessToken)
++            guard session.isCurrentSession(generation), !Task.isCancelled,
++                  EpisodeReplayAccess.permits(session.capabilityProfile) else { return }
++            let expected = requested.sorted { $0.id < $1.id }
++            let actual = result.watch.sorted { $0.id < $1.id }
++            guard result.revision > original.revision, !result.trading_enabled,
++                  expected.count == actual.count, zip(expected, actual).allSatisfy({ lhs, rhs in
++                      lhs.id == rhs.id && lhs.enabled == rhs.enabled && lhs.priority == rhs.priority
++                  }) else {
++                self.error = "Readback differs. Reopen to review the latest preferences."
++                return
++            }
++            snapshot = result
++            watch = result.watch
++            dirty = false
++            error = nil
++            confirmation = "Observation preferences confirmed."
++        } catch {
++            guard session.isCurrentSession(generation), !Task.isCancelled else { return }
++            self.error = "Save could not be confirmed. Reopen to review current settings before retrying."
++        }
+     }
+     @MainActor private func older() async {
+         guard !busy, let cursor else { return }
+diff --git a/ChaseINGreen/Views/BatCave/OwnerRegistryView.swift b/ChaseINGreen/Views/BatCave/OwnerRegistryView.swift
+index 8ea46fc..045ec49 100644
+--- a/ChaseINGreen/Views/BatCave/OwnerRegistryView.swift
++++ b/ChaseINGreen/Views/BatCave/OwnerRegistryView.swift
+@@ -30,7 +30,7 @@ struct OwnerRegistryView: View {
+             } else if let registry {
+                 if let account = selected, let feed = ross, account.id == feed.account_id,
+                    account.connection_id == feed.connection_id {
+-                    Section("Auto Trader · Scanner picks") {
++                    Section("Auto Trader · OES Scanner") {
+                         TimelineView(.periodic(from: .now, by: 1)) { clock in
+                             RossCards(data: feed, label: account.broker + " · " +
+                                 (registry.connection(for: account)?.ownership ?? "Unknown scope") +
+diff --git a/ChaseINGreen/Views/DashboardView.swift b/ChaseINGreen/Views/DashboardView.swift
+index 0992803..5550257 100644
+--- a/ChaseINGreen/Views/DashboardView.swift
++++ b/ChaseINGreen/Views/DashboardView.swift
+@@ -816,7 +816,7 @@ struct DashboardView: View {
+                 ScrollView {
+                     VStack(alignment: .leading, spacing: 16) {
+                         dashboard.brandHeroSection
+-                        if dashboard.currentTradeAlert?.flashAlert == true { dashboard.emergencyTopStrip }
++                        if dashboard.currentTradeAlert?.flashAlert == true { Label("Review trade alert in Positions & performance", systemImage: "exclamationmark.triangle") }
+                         dashboard.headerSection
+                         dashboard.symbolSearchSection
+                         dashboard.symbolShortcutSection
+@@ -824,11 +824,11 @@ struct DashboardView: View {
+                         if geometry.size.width >= 840 {
+                             HStack(alignment: .top, spacing: 20) {
+                                 desktopMarket.frame(maxWidth: .infinity)
+-                                desktopPositions.frame(width: min(380, geometry.size.width * 0.34))
++                                positionsLink.frame(width: min(380, geometry.size.width * 0.34))
+                             }
+                         } else {
+                             desktopMarket
+-                            desktopPositions
++                            positionsLink
+                         }
+                     }
+                     .frame(maxWidth: 1440)
+@@ -842,7 +842,7 @@ struct DashboardView: View {
+                     dashboard.brandHeroSection
+ 
+                     if dashboard.currentTradeAlert?.flashAlert == true {
+-                        dashboard.emergencyTopStrip
++                        Label("Review trade alert in Positions & performance", systemImage: "exclamationmark.triangle")
+                     }
+ 
+                     dashboard.headerSection
+@@ -850,17 +850,12 @@ struct DashboardView: View {
+                     dashboard.symbolShortcutSection
+                     dashboard.selectedWatchlistShortcutSection
+                     dashboard.quoteSection
+-                    dashboard.pnlSummarySection
+                     if dashboard.canUseTradeAI {
+                         dashboard.preTradeContextSection
+                         dashboard.tradeOpportunitySection
+                     }
+ 
+-                    dashboard.tradeAlertSection
+-                    dashboard.activeTradesSection
+-                    DisclosureGroup("Accounts · grouped positions & P/L") { dashboard.accountGroupsSection }
+-                    dashboard.calendarShortcutSection
+-                    DisclosureGroup("Performance summary") { dashboard.tradeStatsSection }
++                    positionsLink
+                 }
+                 .padding()
+             }
+@@ -870,17 +865,28 @@ struct DashboardView: View {
+         private var desktopMarket: some View {
+             VStack(alignment: .leading, spacing: 16) {
+                 dashboard.quoteSection
+-                dashboard.pnlSummarySection
+                 if dashboard.canUseTradeAI {
+                     dashboard.preTradeContextSection
+                     dashboard.tradeOpportunitySection
+                 }
+-                dashboard.tradeAlertSection
+             }
+         }
+ 
+-        private var desktopPositions: some View {
++        private var positionsLink: some View {
++            NavigationLink {
++                ScrollView { privatePositions.padding() }
++                    .navigationTitle("Positions & performance")
++            } label: {
++                Label("Positions & performance", systemImage: "chart.line.uptrend.xyaxis")
++                    .foregroundStyle(AppTheme.gold)
++            }
++        }
++
++        private var privatePositions: some View {
+             VStack(alignment: .leading, spacing: 16) {
++                if dashboard.currentTradeAlert?.flashAlert == true { dashboard.emergencyTopStrip }
++                dashboard.pnlSummarySection
++                dashboard.tradeAlertSection
+                 dashboard.activeTradesSection
+                 DisclosureGroup("Accounts · grouped positions & P/L") { dashboard.accountGroupsSection }
+                 dashboard.calendarShortcutSection
+@@ -1061,26 +1067,8 @@ struct DashboardView: View {
+     }
+ 
+     private var headerStatsSection: some View {
+-        #if os(macOS)
+-        HStack(spacing: 20) {
+-            Label("\(trades.count) open trades", systemImage: "chart.line.uptrend.xyaxis")
+-            Label("Watching \(selectedSymbol.displayName)", systemImage: selectedSymbol.systemImage)
+-        }.font(.callout).padding(.vertical, 4)
+-        #else
+-        HStack(spacing: 12) {
+-            statCard(
+-                title: "Open Trades",
+-                value: "\(trades.count)",
+-                systemImage: "chart.line.uptrend.xyaxis"
+-            )
+-
+-            statCard(
+-                title: "Watching",
+-                value: selectedSymbol.displayName,
+-                systemImage: selectedSymbol.systemImage
+-            )
+-        }
+-        #endif
++        Label("Watching \(selectedSymbol.displayName)", systemImage: selectedSymbol.systemImage)
++            .font(.callout).padding(.vertical, 4)
+     }
+ 
+     private var headerQuickEntryButton: some View {
