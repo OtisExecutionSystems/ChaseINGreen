@@ -48,4 +48,34 @@ class UnifiedAdminTest {
         val data = JSONObject("""{"version":1,"episode_id":"$id","execution_authorized":false,"evidence_hash":"recorded","start_at":"2026-01-01T00:00:00Z","end_at":"2026-01-01T00:00:01Z","candles":[],"variants":[{"mode":"RECORDED_SHADOW","frames":[],"markers":[],"evidence_hash":"a"},{"mode":"COUNTERFACTUAL","evidence_hash":"b"}]}""")
         assertThrows(IllegalArgumentException::class.java) { replayTimeline(data,id) }
     }
+    @Test fun legacyGoldIsPreservedButCannotBeGranted() {
+        val row = adminRecord(JSONObject().put("id","test").put("auth0_user_id","customer")
+            .put("plan","gold").put("admin_plan_override","gold").put("is_secret",false).put("is_banned",false))
+        assertEquals("gold",row.fields["plan"])
+        assertEquals(listOf("automatic","admin"),plans)
+        assertFalse(row.checkedPatch("actor",mapOf("alias" to "New")).has("plan"))
+        assertEquals("automatic",row.checkedPatch("actor",mapOf("plan" to "automatic")).getString("plan"))
+        assertThrows(IllegalArgumentException::class.java) { customerPatch(mapOf("plan" to "gold")) }
+    }
+    @Test fun accessRequiresDifferentVerifiedActor() {
+        val row = account("Alias","","").copy(isAdmin=false)
+        for (actor in listOf(null,""," ",row.subject," "+row.subject)) {
+            for ((key,value) in mapOf("is_secret" to "true","is_banned" to "true","plan" to "admin")) {
+                assertThrows(IllegalArgumentException::class.java) {
+                    row.checkedPatch(actor,mapOf("notes" to "text",key to value))
+                }
+            }
+            assertEquals(1,row.checkedPatch(actor,mapOf("notes" to "text")).length())
+        }
+        assertFalse(row.copy(subject="").mayEditAccess("actor"))
+        assertTrue(row.checkedPatch("actor",mapOf("is_secret" to "true")).getBoolean("is_secret"))
+    }
+    @Test fun adminAndUnknownRoleProtectSecretAccess() {
+        for (role in listOf(true,null)) {
+            val row = account("Alias","","").copy(isAdmin=role)
+            assertThrows(IllegalArgumentException::class.java) {
+                row.checkedPatch("actor",mapOf("is_secret" to "true"))
+            }
+        }
+    }
 }

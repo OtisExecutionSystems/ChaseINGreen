@@ -1,6 +1,6 @@
 package com.otisexecutionsystems.chaseingreen
 
-import android.app.Activity
+import androidx.activity.compose.LocalActivity
 import android.view.WindowManager
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.text.KeyboardOptions
@@ -84,7 +84,7 @@ internal fun BrokerConnections(model: ChaseModel, room: RoomBroker) {
 
 @Composable
 private fun ConnectionForm(room: RoomBroker, binding: String?, ready: Boolean, submit: (JSONObject) -> Unit) {
-    val window = (LocalContext.current as Activity).window
+    val window = LocalActivity.current?.window ?: return
     DisposableEffect(window) {
         val flag = WindowManager.LayoutParams.FLAG_SECURE
         val previous = window.attributes.flags and flag != 0

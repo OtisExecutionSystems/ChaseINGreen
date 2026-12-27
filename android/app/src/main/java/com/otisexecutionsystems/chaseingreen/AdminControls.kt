@@ -55,7 +55,7 @@ internal fun CustomerDirectory(model: ChaseModel) {
         var values by remember(row) { mutableStateOf(row.fields) }
         var confirm by remember(row) { mutableStateOf(false) }
         val changes = values.filter { (field,value) -> row.fields[field] != value }
-        val self = model.customer?.userId == row.subject
+        val actor = model.customer?.userId
         fun dismiss() { if (confirm) confirm = false else selected = null }
         AlertDialog(onDismissRequest = ::dismiss,
             title = { Text(if (confirm) "Confirm customer changes" else "Customer details") },
@@ -79,15 +79,18 @@ internal fun CustomerDirectory(model: ChaseModel) {
                             OutlinedTextField(values.getValue(field), { values = values + (field to it) },
                                 label = { Text(label) }, singleLine = field != "notes")
                         }
-                        Text("Plan override")
+                        Text("Administrative access")
+                        row.fields["plan"]?.takeUnless { it in plans }?.let { Text("Existing override: $it") }
+                        if (!row.mayEditAccess(actor)) Text("Access controls require a verified, different account.")
+                        Text("Access changes do not change billing.")
                         plans.forEach { plan ->
                             FilterChip(values["plan"] == plan, { values = values + ("plan" to plan) },
-                                { Text(plan) }, enabled = !self)
+                                { Text(plan) }, enabled = row.mayEditAccess(actor))
                         }
                         mapOf("is_secret" to "Secret access","is_banned" to "Banned").forEach { (field,label) ->
                             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                                 Checkbox(values[field] == "true", { values = values + (field to it.toString()) },
-                                    enabled = !(self && field == "is_banned"))
+                                    enabled = if (field == "is_secret") row.mayEditSecret(actor) else row.mayEditAccess(actor))
                                 Text(label)
                             }
                         }

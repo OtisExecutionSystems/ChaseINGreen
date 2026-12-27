@@ -27,6 +27,14 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class DiscoverLayoutTest {
+    init {
+        // The Compose host is declared only in debug. Keep it out of the shipping manifest.
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        org.robolectric.Shadows.shadowOf(app.packageManager).addActivityIfNotPresent(
+            android.content.ComponentName(app, androidx.activity.ComponentActivity::class.java)
+        )
+    }
+
     @get:Rule val compose = createComposeRule()
 
     @Suppress("UNCHECKED_CAST")

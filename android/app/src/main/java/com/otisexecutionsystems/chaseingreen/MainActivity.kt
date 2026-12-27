@@ -628,8 +628,9 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
     }
     fun saveCustomer(record: AdminRecord, changes: Map<String,String>) = adminAction { token ->
         require(directory?.contains(record) == true)
-        require(record.subject != customer?.userId || changes.keys.none { it == "is_banned" || it == "plan" })
-        api.editCustomer(token,record,changes)
+        val actor = customer?.userId ?: throw AccessDenied()
+        if (!ownerToken(token,actor)) throw AccessDenied()
+        api.editCustomer(token,actor,record,changes)
         directory = null
         adminSummary = null
         directory = api.customers(token)
@@ -2527,7 +2528,7 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
         return
     }
     val owner = model.customer?.userId ?: return
-    val lifecycle = (androidx.compose.ui.platform.LocalContext.current as ComponentActivity).lifecycle
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     var now by remember(owner) { mutableStateOf(Instant.now()) }
     var provider by androidx.compose.runtime.saveable.rememberSaveable(owner) { mutableStateOf("All") }
     LaunchedEffect(lifecycle, owner, provider) {
@@ -2764,7 +2765,7 @@ private fun ResearchObservations(model: ChaseModel, navigate: (ChaseDestination)
     }
     val owner = model.customer?.userId ?: return
     val research = ChaseAccessPolicy.discoveryResearch(model.customer)
-    val lifecycle = (androidx.compose.ui.platform.LocalContext.current as ComponentActivity).lifecycle
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle, owner, research) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (model.discoveryBatch?.expires?.isAfter(Instant.now()) != true) model.loadScreener(researchOnly = true)

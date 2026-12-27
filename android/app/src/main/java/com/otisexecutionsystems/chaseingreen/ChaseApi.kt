@@ -495,10 +495,11 @@ internal class ChaseApi {
 
     suspend fun customers(token: String) = JSONArray(get("/admin/users", token)).objects().map(::adminRecord)
 
-    suspend fun editCustomer(token: String, record: AdminRecord, changes: Map<String,String>) {
+    suspend fun editCustomer(token: String, actor: String, record: AdminRecord, changes: Map<String,String>) {
         val id = java.util.UUID.fromString(record.id)
-        val receipt = JSONObject(request("/admin/users/$id", token, "PATCH", customerPatch(changes).toString()))
-        require(adminRecord(receipt).id == record.id)
+        val receipt = JSONObject(request("/admin/users/$id", token, "PATCH", record.checkedPatch(actor,changes).toString()))
+        val updated = adminRecord(receipt)
+        require(updated.id == record.id && updated.subject == record.subject)
     }
 
     suspend fun autoTraderSnapshot(token: String): AutoTraderSnapshot {
@@ -980,7 +981,23 @@ internal data class EventPage(val rows: List<String>, val cursor: String?)
 internal data class AdminRecord(val id: String, val subject: String, val email: String, val effective: String,
     val fields: Map<String,String>, val activity: String, val goldMember: Boolean?, val provenance: String,
     val name: String, val segments: Set<String>, val created: String, val lastActivity: String,
-    val recent: Boolean?, val reportKeys: Set<String>, val profileName: String?) {
+    val recent: Boolean?, val reportKeys: Set<String>, val profileName: String?, val isAdmin: Boolean?) {
+    fun mayEditAccess(actor: String?): Boolean =
+        !actor.isNullOrBlank() && subject.isNotBlank() && actor.trim() != subject.trim()
+    fun mayEditSecret(actor: String?) = mayEditAccess(actor) && isAdmin == false
+
+    fun checkedPatch(actor: String?, changes: Map<String,String>): JSONObject {
+        require(changes.all { (key,value) ->
+            value != fields[key] && when (key) {
+                in profileFields -> true
+                "plan", "is_banned" -> mayEditAccess(actor)
+                "is_secret" -> mayEditSecret(actor)
+                else -> false
+            }
+        })
+        return customerPatch(changes)
+    }
+
     val reference get() = "CIG-" + id.take(8).uppercase()
     val provider get() = when (subject.substringBefore('|')) {
         "apple" -> "Apple"
@@ -992,10 +1009,10 @@ internal data class AdminRecord(val id: String, val subject: String, val email: 
 
 internal val profileFields = mapOf("alias" to "Alias", "tester_group" to "Tester group",
     "app_version_label" to "Version label", "notes" to "Notes")
-internal val plans = listOf("automatic","gold","admin")
+internal val plans = listOf("automatic","admin")
 internal fun adminRecord(row: JSONObject): AdminRecord {
     val fields = profileFields.keys.associateWith { if (row.isNull(it)) "" else row.getString(it) } +
-        mapOf("plan" to row.optString("admin_plan_override").takeIf { it in plans }.orEmpty().ifEmpty { "automatic" },
+        mapOf("plan" to (row.text("admin_plan_override") ?: "automatic"),
             "is_secret" to row.getBoolean("is_secret").toString(), "is_banned" to row.getBoolean("is_banned").toString())
     return AdminRecord(row.getString("id"),row.getString("auth0_user_id"),
         if (row.isNull("email")) "No email" else row.getString("email"),row.getString("plan"),fields,
@@ -1017,7 +1034,7 @@ internal fun adminRecord(row: JSONObject): AdminRecord {
         }, row.text("created_at").orEmpty(),row.text("last_observed_app_activity_at").orEmpty(),
         row.opt("recently_active") as? Boolean,
         memberSegments.filterKeys { row.optJSONObject("membership_reporting")?.opt(it) is Boolean }.values.toSet(),
-        row.text("profile_name"))
+        row.text("profile_name"),row.opt("is_admin") as? Boolean)
 }
 internal fun customerPatch(changes: Map<String,String>): JSONObject {
     require(changes.isNotEmpty())
