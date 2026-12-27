@@ -494,12 +494,22 @@ struct DashboardView: View {
     private let movements: DiscoverFeed
     @Environment(\.scenePhase) private var discoverPhase
     @State private var showingDiscover = false
+    private func selectDiscover(_ value: Bool) {
+        if value {
+            movements.measure(movements.snapshots[movements.source] == nil ? "cold-open" : "cached-open")
+        }
+        #if os(macOS)
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { showingDiscover = value }
+        #else
+        showingDiscover = value
+        #endif
+    }
+
     var body: some View {
         if discoverySession.capabilityProfile?.canUseMarketDiscovery == true {
-            TabView(selection: Binding(get: { showingDiscover }, set: { value in
-                if value { movements.measure(movements.snapshots[movements.source] == nil ? "cold-open" : "cached-open") }
-                showingDiscover = value
-            })) {
+            TabView(selection: Binding(get: { showingDiscover }, set: selectDiscover)) {
                 Tab("Trade Home", systemImage: "chart.line.uptrend.xyaxis", value: false) { tradeHome }
                 Tab("Discover", systemImage: "binoculars", value: true) {
                     discoveryTab
@@ -526,7 +536,13 @@ struct DashboardView: View {
 
     private var tradeHome: some View {
         AppBackground {
+            #if os(macOS)
+            // Keep the dashboard lifecycle and its state, but skip layout of
+            // its charts and watchlists while switching to the scanner.
+            if !showingDiscover { DashboardContent(dashboard: self) }
+            #else
             DashboardContent(dashboard: self)
+            #endif
         }
         .navigationTitle("Trade Home")
         #if os(iOS)
@@ -1220,7 +1236,7 @@ struct DashboardView: View {
     private var selectedWatchlistShortcutSection: some View {
         VStack(alignment: .leading, spacing: 12) {
             if AuthSessionCoordinator.shared.capabilityProfile?.canUseMarketDiscovery == true {
-            Button { showingDiscover = true } label: {
+            Button { selectDiscover(true) } label: {
                 Label("Discover opportunities", systemImage: "binoculars")
             }
             }
