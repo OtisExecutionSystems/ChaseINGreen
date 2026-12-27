@@ -13,6 +13,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.Canvas
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -21,12 +27,12 @@ import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.temporal.ChronoUnit
 
-private val adminGold = Color(0xFFF2C565)
+private val adminGold = Color(0xFFE5A82F)
 private val tile = Color.White.copy(alpha = .07f)
 
 @Composable
 internal fun AdminGroup(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xff19191d))
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color(0xff191920))
         .padding(horizontal = 16.dp,vertical = 10.dp)) {
         Text(title,color = adminGold,fontWeight = FontWeight.Bold,fontSize = 18.sp,modifier = Modifier.padding(vertical = 5.dp))
         content()
@@ -35,11 +41,22 @@ internal fun AdminGroup(title: String, content: @Composable ColumnScope.() -> Un
 
 @Composable
 internal fun AdminLink(label: String, enabled: Boolean = true, action: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = enabled,role = Role.Button,onClick = action)
-        .padding(vertical = 6.dp),verticalAlignment = Alignment.CenterVertically) {
-        Text(label,Modifier.weight(1f),color = if (!enabled) Color.Gray else if (label == "Pending Actions") adminGold else Color.White,
-            fontWeight = if (label == "Pending Actions") FontWeight.Bold else FontWeight.Normal)
-        Text("›",color = adminGold,fontSize = 23.sp)
+    val pending = label.contains("Pending Action")
+    Row(Modifier.fillMaxWidth().heightIn(min = if (pending) 48.dp else 40.dp)
+        .clickable(enabled = enabled,role = Role.Button,onClick = action).padding(vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (pending) Canvas(Modifier.size(23.dp).padding(2.dp)) {
+            val w = size.width
+            drawLine(adminGold,Offset(.05f*w,.48f*w),Offset(.28f*w,.20f*w),.1f*w)
+            drawLine(adminGold,Offset(.28f*w,.20f*w),Offset(.72f*w,.20f*w),.1f*w)
+            drawLine(adminGold,Offset(.72f*w,.20f*w),Offset(.95f*w,.48f*w),.1f*w)
+            drawRoundRect(adminGold,Offset(0f,.45f*w),Size(w,.4f*w),androidx.compose.ui.geometry.CornerRadius(.1f*w))
+            drawRect(Color(0xff151415),Offset(.32f*w,.44f*w),Size(.36f*w,.16f*w))
+        }
+        if (pending) Spacer(Modifier.width(8.dp))
+        Text(label,Modifier.weight(1f),color = if (!enabled) Color.Gray else if (pending) adminGold else Color.White,
+            fontWeight = if (pending) FontWeight.Bold else FontWeight.Medium)
+        if (label.contains("activity & sources",true)) Text("›",fontWeight = FontWeight.Bold,fontSize = 23.sp)
     }
 }
 
@@ -105,12 +122,13 @@ internal fun UserStats(rows: List<AdminRecord>,group: String, choose: (String) -
 internal fun RosterPicker(label: String,value: String,options: List<String>,modifier: Modifier,choose: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box(modifier) {
-        OutlinedButton(onClick = { open = true },modifier = Modifier.fillMaxWidth(),contentPadding = PaddingValues(6.dp)) {
-            Text("$label · $value ▾",color = adminGold,maxLines = 1,overflow = TextOverflow.Ellipsis)
+        TextButton(onClick = { open = true },modifier = Modifier.fillMaxWidth(),contentPadding = PaddingValues(4.dp)) {
+            if (label == "Filter") Text("$value ↕",Modifier.fillMaxWidth(),color = adminGold,maxLines = 1,overflow = TextOverflow.Ellipsis)
+            else Text("⇅  Sort",color = Color.White)
         }
         DropdownMenu(expanded = open,onDismissRequest = { open = false }) {
             options.forEach { item ->
-                DropdownMenuItem(text = { Text(item) },onClick = { choose(item); open = false })
+                DropdownMenuItem(text = { Text(if (item == value) "✓ $item" else item) },onClick = { choose(item); open = false })
             }
         }
     }
@@ -167,5 +185,25 @@ internal fun IntelligenceLink(model: ChaseModel,lab: Boolean) {
         AlertDialog(onDismissRequest = { open = false },title = { Text(label) },
             text = { Column(Modifier.verticalScroll(rememberScrollState())) { result.forEach { Text(it) } } },
             confirmButton = { TextButton({ open = false }) { Text("Back") } })
+    }
+}
+
+internal fun adminBackground() = Brush.linearGradient(listOf(Color(0xff0b0b10),Color(0xff211a10)),
+    start = Offset(0f,700f),end = Offset(850f,0f))
+
+@Composable
+internal fun AdminTitle(title: String, back: () -> Unit) {
+    Box(Modifier.fillMaxWidth().background(adminBackground()).statusBarsPadding().height(56.dp),
+        contentAlignment = Alignment.Center) {
+        Text(title,color = Color.White,fontWeight = FontWeight.Bold,fontSize = 18.sp,
+            modifier = Modifier.padding(horizontal = 52.dp),maxLines = 1,overflow = TextOverflow.Ellipsis)
+        IconButton(onClick = back,modifier = Modifier.align(Alignment.CenterStart).padding(start = 10.dp)
+            .semantics { contentDescription = "Back" }) {
+            Canvas(Modifier.size(38.dp).background(tile,RoundedCornerShape(24.dp))) {
+                val w = size.width
+                drawLine(Color.White,Offset(.58f*w,.28f*w),Offset(.36f*w,.5f*w),.09f*w,androidx.compose.ui.graphics.StrokeCap.Round)
+                drawLine(Color.White,Offset(.36f*w,.5f*w),Offset(.58f*w,.72f*w),.09f*w,androidx.compose.ui.graphics.StrokeCap.Round)
+            }
+        }
     }
 }

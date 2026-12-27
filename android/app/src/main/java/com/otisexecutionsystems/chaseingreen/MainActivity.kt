@@ -1712,6 +1712,8 @@ private fun ChaseScreen(context: Context, model: ChaseModel = viewModel()) {
             Box(Modifier.padding(horizontal = 16.dp)) { NewTradeEntry(model) }
         }
     }
+    val adminChrome = model.marketSymbol == null && destination in listOf(ChaseDestination.ADMIN,
+        ChaseDestination.USERS,ChaseDestination.OVERVIEW,ChaseDestination.BROKER_CENTER,ChaseDestination.AUTOMATION)
     Scaffold(bottomBar = {
         if (model.runtimeEntered && model.marketSymbol == null && ChaseAccessPolicy.discovery(model.customer) &&
             destination in listOf(ChaseDestination.HOME, ChaseDestination.DISCOVER)) {
@@ -1734,7 +1736,9 @@ private fun ChaseScreen(context: Context, model: ChaseModel = viewModel()) {
                 }
             }
         }
-    }, topBar = { if (model.hasSession && model.runtimeEntered) TopAppBar(
+    }, topBar = { if (model.hasSession && model.runtimeEntered && adminChrome)
+        AdminTitle(destination.title,::back)
+    else if (model.hasSession && model.runtimeEntered) TopAppBar(
         title = { Text(model.marketSymbol ?: destination.title, color = SoftGold, fontWeight = FontWeight.Black) },
         navigationIcon = {
             if (model.marketSymbol != null) TextButton(onClick = { model.closeMarket() }) { Text("Back") }
@@ -1749,7 +1753,8 @@ private fun ChaseScreen(context: Context, model: ChaseModel = viewModel()) {
             }
         }
     ) }) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).background(Brush.linearGradient(listOf(Black, Color(0xFF0E0E13), Color(0xFF1A1306))))) {
+        Column(Modifier.fillMaxSize().padding(padding).background(if (adminChrome) adminBackground()
+            else Brush.linearGradient(listOf(Black, Color(0xFF0E0E13), Color(0xFF1A1306))))) {
             if (model.restoring) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -1779,10 +1784,10 @@ private fun ChaseScreen(context: Context, model: ChaseModel = viewModel()) {
                     metric("composed_frame", started)
                     model.navigationFrame()
                 }
-                discoverState.SaveableStateProvider(screen) {
+                key(screen) { discoverState.SaveableStateProvider(screen) {
                 val entry = remember { androidx.compose.animation.core.Animatable(0f) }
                 LaunchedEffect(Unit) { entry.animateTo(1f, tween(180)) }
-                Box(Modifier.fillMaxSize().graphicsLayer {
+                Box(if (adminChrome) Modifier.fillMaxSize() else Modifier.fillMaxSize().graphicsLayer {
                     alpha = entry.value
                     translationY = (1f - entry.value) * 12.dp.toPx()
                 }) {
@@ -1811,6 +1816,7 @@ private fun ChaseScreen(context: Context, model: ChaseModel = viewModel()) {
                     ChaseDestination.TRADER_OS -> TraderOS(model, ::navigate)
                     ChaseDestination.ABOUT -> AboutChase()
                     ChaseDestination.CALENDAR -> CalendarScreen(model)
+                }
                 }
                 }
                 }
@@ -3096,7 +3102,14 @@ private fun AdminSection(model: ChaseModel, body: @Composable () -> Unit) {
 @Composable
 private fun AdminPanel(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
     AdminSection(model) {
-        OperationsReviews(model,listOf(ReviewSection.ENROLLMENT))
+        var pending by remember { mutableStateOf<Int?>(null) }
+        LaunchedEffect(model.directory) {
+            pending = fetchEvidence({ pending = null }) {
+                model.adminEvidence { api,token -> api.adminReview(token,ReviewSection.ENROLLMENT).claims.size }
+            }
+        }
+        OperationsReviews(model,listOf(ReviewSection.ENROLLMENT),
+            pending?.let { if (it == 1) "1 Pending Action" else "$it Pending Actions" } ?: "Pending Actions · Check status")
         AdminGroup("Overview") {
             AdminLink("Users · " + (model.directory?.size ?: "—")) { navigate(ChaseDestination.USERS) }
             AdminLink("Subscriptions & account overview") { navigate(ChaseDestination.OVERVIEW) }

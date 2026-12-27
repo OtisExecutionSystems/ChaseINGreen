@@ -3,7 +3,12 @@ package com.otisexecutionsystems.chaseingreen
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -26,17 +31,23 @@ internal fun CustomerDirectory(model: ChaseModel) {
         Text("Directory and dashboard totals differ. Refresh before editing.")
     UserStats(rows,group) { group = it }
     var sort by rememberSaveable { mutableStateOf("Name") }
-    OutlinedTextField(query, { query = it },label = { Text("Search users") },
-        placeholder = { Text("Name, alias, email or reference") },singleLine = true,modifier = Modifier.fillMaxWidth())
-    Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        RosterPicker("Filter",group,listOf("All","Recent","Secret/Admin","Banned","Restricted") + memberSegments.values,
-            Modifier.weight(1f)) { group = it }
-        RosterPicker("Sort",sort,listOf("Name","Newest","Last activity","Membership"),
-            Modifier.weight(1f)) { sort = it }
-    }
+    androidx.compose.foundation.text.BasicTextField(query, { query = it },singleLine = true,
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = Color.White),cursorBrush = SolidColor(Color.White),
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Search users" }
+            .background(Color.White.copy(.10f),RoundedCornerShape(10.dp)).padding(12.dp),
+        decorationBox = { input -> Box {
+            if (query.isEmpty()) Text("Name, alias, email or reference",color = Color.LightGray)
+            input()
+        } })
     val matches = remember(rows,group,sort,query) { filterRoster(rows,group,query,sort) }
     var limit by remember(query,group,sort,rows) { mutableIntStateOf(30) }
-    Text(if (matches.isEmpty()) "No matching accounts" else "${minOf(limit,matches.size)} of ${matches.size} users")
+    Row(Modifier.fillMaxWidth(),verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        RosterPicker("Filter",group,listOf("All","Recent","Secret/Admin","Banned","Restricted") + memberSegments.values,
+            Modifier.weight(1f)) { group = it }
+        Text(matches.size.toString())
+        RosterPicker("Sort",sort,listOf("Name","Newest","Last activity","Membership"),Modifier.width(90.dp)) { sort = it }
+    }
+    if (matches.isEmpty()) Text("No matching accounts")
     matches.take(limit).forEach { row -> UserCard(row,!model.busy) { selected = row } }
     if (limit < matches.size) TextButton({ limit += 30 }) { Text("Load 30 more users") }
     TextButton(onClick = model::loadAdmin,enabled = !model.busy) { Text("Refresh customers") }
