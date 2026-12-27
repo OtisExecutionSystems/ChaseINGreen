@@ -286,7 +286,8 @@ struct LoggedTradeResponse: Codable, Identifiable {
         }
         let clean = (platform ?? "").lowercased()
         if clean.contains("kraken") { return "kraken" }
-        if clean.contains("aqua") || clean.contains("match") {
+        if clean.mentionsAquaPerps { return "aqua_perps" }
+        if clean.mentionsAquaFunding || clean.contains("match") {
             return "match_trader"
         }
         if clean.contains("ibkr") || clean.contains("interactive broker") {

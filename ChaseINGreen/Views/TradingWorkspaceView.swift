@@ -236,7 +236,8 @@ struct TradingWorkspaceView: View {
     private func normalizedProviderIdentity(_ value: String) -> String {
         let compact = value.lowercased().filter(\.isLetter)
         if compact.contains("kraken") { return "kraken" }
-        if compact.contains("aqua") { return "aqua" }
+        if compact.mentionsAquaPerps { return "aqua_perps" }
+        if compact.mentionsAquaFunding { return "aqua" }
         if compact.contains("matchtrader") { return "matchtrader" }
         if compact.contains("interactivebrokers") || compact == "ibkr" {
             return "ibkr"
@@ -274,7 +275,7 @@ struct TradingWorkspaceView: View {
 
     private var incomingAquaWorkspace: Bool {
         let context = (broker ?? "").lowercased()
-        return context.contains("aqua")
+        return context.mentionsAquaFunding
             || context.contains("match trader")
             || context.contains("match-trader")
     }
@@ -327,7 +328,7 @@ struct TradingWorkspaceView: View {
             .joined(separator: " ")
             .lowercased()
 
-            return !context.contains("aqua")
+            return !context.mentionsAquaFunding
                 && !context.contains("match trader")
                 && !context.contains("match-trader")
         }
@@ -2270,7 +2271,7 @@ struct TradingWorkspaceView: View {
 
     private func isAquaProvider(_ value: String?) -> Bool {
         let normalized = (value ?? "").lowercased()
-        return normalized.contains("aqua")
+        return normalized.mentionsAquaFunding
             || normalized.contains("match trader")
             || normalized.contains("match-trader")
             || normalized.contains("match_trader")

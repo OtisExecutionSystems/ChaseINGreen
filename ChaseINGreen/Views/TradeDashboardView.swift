@@ -262,7 +262,7 @@ struct TradeDashboardView: View {
         
         let normalized = platform.lowercased()
         
-        if normalized.contains("aqua")
+        if normalized.mentionsAquaFunding
             || normalized.contains("topstep")
             || normalized.contains("trade_the_pool")
             || normalized.contains("trade the pool") {

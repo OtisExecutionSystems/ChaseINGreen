@@ -26,7 +26,8 @@ struct BrokerTradingSurface: View {
         let b = account.broker.lowercased()
         if b.contains("kraken") { return "kraken" }
         if b.contains("robinhood") { return "robinhood" }
-        if b.contains("aqua") || b.contains("match") { return "matchtrader" }
+        if b.mentionsAquaPerps { return "aqua_perps" }
+        if b.mentionsAquaFunding || b.contains("match") { return "matchtrader" }
         return b
     }
     private var manual: Bool { account.sourceMode == "manual" || (account.sourceMode == nil && account.lastManualUpdateAt != nil) }

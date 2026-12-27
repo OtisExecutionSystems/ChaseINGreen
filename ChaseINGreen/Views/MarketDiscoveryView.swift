@@ -252,7 +252,9 @@ struct MarketDiscoveryView: View {
         } else {
             let exact = accounts.first { a in
                 a.isActive && a.id == q.accountId && a.brokerConnectionId?.lowercased() == q.connectionId?.uuidString.lowercased()
-                    && (a.broker.lowercased() == q.provider || (q.provider == "match_trader" && ProviderRefreshPolicy.identity(a.broker) == "aqua"))
+                    && (a.broker.lowercased() == q.provider
+                        || (q.provider == "aqua_perps" && a.broker.lowercased() == "aquaperps")
+                        || (q.provider == "match_trader" && ProviderRefreshPolicy.identity(a.broker) == "aqua"))
             }
             TradingWorkspaceView(accessToken: accessToken, symbol: q.symbol, broker: q.provider,
                 accountKey: exact?.id.uuidString,

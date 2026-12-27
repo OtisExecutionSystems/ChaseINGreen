@@ -363,7 +363,7 @@ struct BrokerRoomView: View {
                 if let message = syncMessages[account.id] { Text(message).font(.caption) }
             }
             if ManualPositionManagementPolicy.permits(session.capabilityProfile),
-               account.broker.lowercased().contains("aqua") || account.broker.lowercased().contains("match"),
+               account.broker.lowercased().mentionsAquaFunding || account.broker.lowercased().contains("match"),
                let rawConnection = account.brokerConnectionId, let connection = UUID(uuidString: rawConnection) {
                 NavigationLink {
                     ManualPositionManagementView(account: account, connection: connection, accessToken: accessToken)
@@ -863,7 +863,7 @@ private enum RoomBroker: String, CaseIterable {
     func matches(_ raw: String) -> Bool {
         let value = raw.lowercased()
         switch self {
-        case .aqua: return value.contains("aqua") || value.contains("match")
+        case .aqua: return value.mentionsAquaFunding || value.contains("match")
         case .ibkr: return value.contains("ibkr") || value.contains("interactive")
         case .cryptoApp: return value == rawValue
         default: return value.contains(rawValue)

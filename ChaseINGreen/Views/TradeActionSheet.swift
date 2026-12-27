@@ -946,7 +946,7 @@ struct TradeActionSheet: View {
         guard trade.sourceMode != "manual" else { return false }
         let platform = (trade.platform ?? "").lowercased()
         return trade.externalPositionId != nil
-            && (platform.contains("aqua") || platform.contains("match"))
+            && (platform.mentionsAquaFunding || platform.contains("match"))
     }
 
     private func logTradeAction(
@@ -996,7 +996,7 @@ struct TradeActionSheet: View {
 
         let normalized = platform.lowercased()
 
-        if normalized.contains("aqua")
+        if normalized.mentionsAquaFunding
             || normalized.contains("topstep")
             || normalized.contains("trade_the_pool")
             || normalized.contains("trade the pool") {

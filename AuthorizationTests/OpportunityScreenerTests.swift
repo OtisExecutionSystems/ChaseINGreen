@@ -337,3 +337,17 @@ extension OpportunityScreenerTests {
         }
     }
 }
+
+extension OpportunityScreenerTests {
+    func testPerpetualProviderNeverAliasesFunding() {
+        for provider in ["aquaperps", "Aqua Perps", "aqua_perps", "AQUA-PERPS"] {
+            XCTAssertFalse(provider.mentionsAquaFunding)
+            XCTAssertEqual(ProviderRefreshPolicy.identity(provider), "aqua_perps")
+            XCTAssertEqual(BrokerRoomContextPolicy.provider(provider), "aqua_perps")
+            XCTAssertFalse(ProviderRefreshScope.provider(provider).allows("match_trader"))
+            XCTAssertFalse(ProviderRefreshScope.provider("Aqua Funded").allows(provider))
+        }
+        XCTAssertEqual(ProviderRefreshPolicy.identity("Aqua Funded"), "aqua")
+        XCTAssertTrue(ProviderRefreshScope.provider("Aqua Funded").allows("match_trader"))
+    }
+}

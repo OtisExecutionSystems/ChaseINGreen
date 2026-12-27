@@ -255,7 +255,7 @@ struct TickerExecutionPlanView: View {
             .replacingOccurrences(of: "-", with: " ")
             .replacingOccurrences(of: "_", with: " ")
 
-        return normalized.contains("aqua")
+        return normalized.mentionsAquaFunding
             || normalized.contains("match trader")
             || normalized.contains("matchtrader")
     }

@@ -168,7 +168,8 @@ enum BrokerPreset: String, CaseIterable, Identifiable {
             .replacingOccurrences(of: " ", with: "_")
 
         if cleaned.contains("kraken") { return .kraken }
-        if cleaned.contains("aqua") || cleaned.contains("match_trader") {
+        if cleaned.mentionsAquaPerps { return nil }
+        if cleaned.mentionsAquaFunding || cleaned.contains("match_trader") {
             return .aquaFunding
         }
         if cleaned.contains("interactive_broker") { return .ibkr }

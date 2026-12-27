@@ -728,7 +728,7 @@ struct MovementSnapshot: Sendable {
               (q.accountId == nil) == (q.connectionId == nil),
               !source.isPublicMarket || q.accountId == nil,
               ![DiscoverSource.coinbase, .robinhood].contains(source) || q.product == "spot",
-              source != .aqua_perps || q.product == "perpetual",
+              source != .aqua_perps || (q.product == "perpetual" && q.currency == "USD" && q.native == q.symbol),
               source != .ibkr || (q.native.allSatisfy({ $0.isASCII && $0.isNumber }) && q.native.count <= 20),
               source != .kraken || (q.currency == "USD" && q.product == "spot") else {
             throw URLError(.cannotParseResponse)

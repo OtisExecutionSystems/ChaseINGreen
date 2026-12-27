@@ -1,5 +1,17 @@
 import Foundation
 
+// The historical Aqua/Aqua Funded account is a Match-Trader account.
+// Aqua Perps has a separate registry identity and no Match-Trader authority.
+extension String {
+    var mentionsAquaPerps: Bool {
+        lowercased().filter(\.isLetter).contains("aquaperps")
+    }
+
+    var mentionsAquaFunding: Bool {
+        lowercased().contains("aqua") && !mentionsAquaPerps
+    }
+}
+
 enum ProviderRefreshScope: Equatable {
     case globalPortfolio
     case provider(String)
@@ -56,7 +68,8 @@ enum ProviderRefreshPolicy {
 
     static func identity(_ value: String) -> String {
         let compact = value.lowercased().filter(\.isLetter)
-        if compact.contains("aqua") || compact.contains("matchtrader") {
+        if compact.mentionsAquaPerps { return "aqua_perps" }
+        if compact.mentionsAquaFunding || compact.contains("matchtrader") {
             return "aqua"
         }
         if compact.contains("kraken") { return "kraken" }

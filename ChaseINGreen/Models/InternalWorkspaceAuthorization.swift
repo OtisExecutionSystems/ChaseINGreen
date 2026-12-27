@@ -132,7 +132,8 @@ struct BrokerRoomWorkspaceRoute: Equatable, Hashable {
 enum BrokerRoomContextPolicy {
     static func provider(_ value: String) -> String {
         let value = value.lowercased()
-        if value.contains("aqua") || value.contains("match") { return "aqua" }
+        if value.mentionsAquaPerps { return "aqua_perps" }
+        if value.mentionsAquaFunding || value.contains("match") { return "aqua" }
         if value.contains("ibkr") || value.contains("interactive") { return "ibkr" }
         if value.contains("kraken") { return "kraken" }
         if value.contains("robinhood") { return "robinhood" }

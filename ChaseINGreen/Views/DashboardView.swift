@@ -72,7 +72,7 @@ private struct AccountTradeGroup: Identifiable {
 
     private var isAquaFundedAccount: Bool {
         let source = broker.lowercased()
-        return source.contains("aqua") || source.contains("match")
+        return source.mentionsAquaFunding || source.contains("match")
     }
 }
 
@@ -2982,7 +2982,7 @@ struct DashboardView: View {
         for trade in trades {
             let provider = (trade.platform ?? "manual").lowercased()
             let key: String
-            if provider.contains("aqua") || provider.contains("match") {
+            if provider.mentionsAquaFunding || provider.contains("match") {
                 key = "aqua"
             } else if provider.contains("ibkr")
                         || provider.contains("interactive broker") {
@@ -3055,7 +3055,7 @@ struct DashboardView: View {
         platform: String?
     ) -> Bool {
         let value = "\(broker) \(platform ?? "")".lowercased()
-        return value.contains("aqua") || value.contains("match")
+        return value.mentionsAquaFunding || value.contains("match")
     }
 
     private func isTerminalAccountStatus(_ status: String?) -> Bool {
@@ -3139,7 +3139,7 @@ struct DashboardView: View {
             .replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: "-", with: " ")
 
-        guard broker.contains("aqua")
+        guard broker.mentionsAquaFunding
                 || broker.contains("match trader")
                 || broker.contains("matchtrader"),
               let accountId = trade.brokerAccountId
@@ -3350,7 +3350,7 @@ struct DashboardView: View {
             .replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: "-", with: " ")
 
-        return clean.contains("aqua")
+        return clean.mentionsAquaFunding
             || clean.contains("match trader")
             || clean.contains("matchtrader")
     }
@@ -3422,7 +3422,7 @@ struct DashboardView: View {
 
     private func isAquaTrade(_ trade: LoggedTradeResponse) -> Bool {
         let provider = (trade.platform ?? "").lowercased()
-        return provider.contains("aqua") || provider.contains("match")
+        return provider.mentionsAquaFunding || provider.contains("match")
     }
 
     private func protectionClosePending(for trade: LoggedTradeResponse) -> Bool {
@@ -3646,7 +3646,7 @@ struct DashboardView: View {
 
         let normalized = platform.lowercased()
 
-        if normalized.contains("aqua")
+        if normalized.mentionsAquaFunding
             || normalized.contains("topstep")
             || normalized.contains("trade_the_pool")
             || normalized.contains("trade the pool") {

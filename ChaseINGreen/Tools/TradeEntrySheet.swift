@@ -119,7 +119,7 @@ struct TradeEntrySheet: View {
         .joined(separator: " ")
         .lowercased()
 
-        return context.contains("aqua")
+        return context.mentionsAquaFunding
             || context.contains("match trader")
             || context.contains("match-trader")
     }

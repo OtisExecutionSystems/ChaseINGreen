@@ -568,7 +568,7 @@ final class TradingWorkspaceViewModel: ObservableObject {
 
     private func isPropFirmBroker(_ broker: String?) -> Bool {
         let clean = (broker ?? "").lowercased()
-        return clean.contains("aqua")
+        return clean.mentionsAquaFunding
             || clean.contains("trade the pool")
             || clean.contains("ttp")
             || clean.contains("topstep")
@@ -1097,11 +1097,11 @@ private struct BrokerWorkspaceProfile {
     var isMatchTrader: Bool {
         normalizedBroker.contains("match trader")
         || normalizedBroker.contains("matchtrader")
-        || normalizedBroker.contains("aqua")
+        || normalizedBroker.mentionsAquaFunding
     }
 
     var isPropFirm: Bool {
-        normalizedBroker.contains("aqua")
+        normalizedBroker.mentionsAquaFunding
         || normalizedBroker.contains("trade the pool")
         || normalizedBroker == "ttp"
         || normalizedBroker.contains("topstep")

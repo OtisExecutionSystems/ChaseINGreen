@@ -1109,7 +1109,7 @@ struct MarketDetailView: View {
             .replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: "-", with: " ")
 
-        return clean.contains("aqua")
+        return clean.mentionsAquaFunding
             || clean.contains("match trader")
             || clean.contains("matchtrader")
     }
