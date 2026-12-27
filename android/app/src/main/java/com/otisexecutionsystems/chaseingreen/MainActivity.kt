@@ -104,7 +104,7 @@ internal enum class ChaseDestination(val title: String, val mark: String) {
     HOME("Trade Home", "⌂"), WATCHLISTS("Full Watchlist", "☆"),
     BATCAVE("Broker Room", "◈"), GOLD("Gold", "♛"),
     ACCOUNT("Account & Settings", "◉"), ADMIN("Admin Panel", "✦"), AUTOMATION("Auto Trader", "◎"),
-    RECENT("Recent opportunities", "◷"), DISCOVER("Discover", "⌕"), NEW_TRADE("New Trade", "+"), TRADER_OS("Trader OS", "◈"), ABOUT("About", "ⓘ"),
+    SCANNER("OES Scanner", "⌕"), RECENT("Recent opportunities", "◷"), DISCOVER("Discover", "⌕"), NEW_TRADE("New Trade", "+"), TRADER_OS("Trader OS", "◈"), ABOUT("About", "ⓘ"),
     CALENDAR("Trading Calendar", "▦")
 }
 
@@ -131,6 +131,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         private set
     var selectedBroker by mutableStateOf<AccountKey?>(null)
         private set
+    var roomExpanded by mutableStateOf(false)
     var enterAccount: AccountKey? = null
     private var selectionEpoch = 0L
     fun selectBroker(key: AccountKey) {
@@ -573,13 +574,87 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         load(tab, credentials?.awaitCredentials()?.accessToken ?: throw Unauthorized())
         if (tab == -1) message = "Access refreshed."
     }
-    fun loadAdmin() = run {
-        if (customer?.isAdmin != true) throw Unauthorized()
-        adminSummary = api.adminSummary(credentials?.awaitCredentials()?.accessToken ?: throw Unauthorized())
+    var directory by mutableStateOf<List<AdminRecord>?>(null)
+        private set
+    var ledger by mutableStateOf<EventPage?>(null)
+        private set
+    var ledgerError by mutableStateOf<String?>(null)
+        private set
+
+    var metrics by mutableStateOf<Map<String,List<String>>?>(null)
+        private set
+    var metricsWindow by mutableStateOf("30d")
+        private set
+    fun loadMetrics(window: String) = adminAction { token ->
+        metricsWindow = window
+        metrics = null
+        metrics = api.productMetrics(token,window)
     }
-    fun loadAutoTrader() = run {
-        if (customer?.isAdmin != true) throw Unauthorized()
-        autoTraderSnapshot = api.autoTraderSnapshot(credentials?.awaitCredentials()?.accessToken ?: throw Unauthorized())
+
+    private fun adminAction(action: suspend (String) -> Unit) = run {
+        val owner = customer?.userId ?: throw AccessDenied()
+        val token = credentials?.awaitCredentials()?.accessToken ?: throw Unauthorized()
+        if (customer?.isAdmin != true || customer?.isBanned != false || customer?.userId != owner ||
+            !ownerToken(token,owner)) throw AccessDenied()
+        try { action(token) } catch (denied: AccessDenied) {
+            metrics = null
+            directory = null
+            adminSummary = null
+            autoTraderSnapshot = null
+            ledger = null
+            throw denied
+        }
+    }
+    fun loadAdmin() = adminAction { token ->
+        adminSummary = null
+        directory = null
+        adminSummary = api.adminSummary(token)
+        directory = api.customers(token)
+    }
+    fun saveCustomer(record: AdminRecord, changes: Map<String,String>) = adminAction { token ->
+        require(directory?.contains(record) == true)
+        require(record.subject != customer?.userId || changes.keys.none { it == "is_banned" || it == "plan" })
+        api.editCustomer(token,record,changes)
+        directory = null
+        adminSummary = null
+        directory = api.customers(token)
+        adminSummary = api.adminSummary(token)
+        message = "Customer saved. Directory and statistics refreshed."
+    }
+    private suspend fun readLedger(token: String, cursor: String?) {
+        ledgerError = null
+        if (cursor == null) ledger = null
+        try {
+            val page = api.events(token,cursor)
+            ledger = if (cursor == null) page else page.copy(rows = ledger?.rows.orEmpty() + page.rows)
+        } catch (e: ApiStatus) { ledgerError = "Decision history unavailable (HTTP ${e.code})." }
+        catch (_: java.io.IOException) { ledgerError = "History connection interrupted." }
+    }
+    fun loadLedger(cursor: String? = null) = adminAction { readLedger(it,cursor) }
+    fun loadAutoTrader() = adminAction { token ->
+        autoTraderSnapshot = null
+        ledger = null
+        ledgerError = null
+        try { autoTraderSnapshot = api.autoTraderSnapshot(token) }
+        catch (e: ApiStatus) { message = "Operations snapshot unavailable (HTTP ${e.code})." }
+        catch (_: java.io.IOException) { message = "Operations connection interrupted." }
+        readLedger(token,null)
+    }
+    fun saveWatch(state: AutoTraderSnapshot, updated: List<WatchPreference>) = adminAction { token ->
+        require(state == autoTraderSnapshot && state.tradingEnabled == false)
+        require(updated.map { it.id } == state.watch.map { it.id })
+        try { api.saveWatch(token,state.revision,updated) }
+        catch (e: ApiStatus) {
+            if (e.code != 409) throw e
+            autoTraderSnapshot = api.autoTraderSnapshot(token)
+            message = "Preferences changed elsewhere. Review the refreshed list."
+            return@adminAction
+        }
+        autoTraderSnapshot = null
+        val fresh = api.autoTraderSnapshot(token)
+        autoTraderSnapshot = fresh
+        message = if (fresh.watch.associateBy { it.id } == updated.associateBy { it.id })
+            "Observation preferences confirmed." else "Readback differs. Review current preferences."
     }
     suspend fun connectionStatus(room: RoomBroker, owner: String): BrokerInventory {
         val token = credentials?.awaitCredentials()?.accessToken ?: throw Unauthorized()
@@ -1163,7 +1238,10 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         catch (_: Exception) { null }
     }
     private var calendarEpoch = 0L
+    var calendarMonth by mutableStateOf(YearMonth.now(ZoneId.systemDefault()))
+        private set
     fun loadCalendar(month: YearMonth = YearMonth.now(ZoneId.systemDefault())) = run {
+        calendarMonth = month
         val epoch = ++calendarEpoch
         val scope = calendarAccountKey
         val all = calendarAllHistory
@@ -1378,6 +1456,14 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         verifiedAt = elapsed()
         if (customer?.userId != synced.userId || !ChaseAccessPolicy.discovery(synced) ||
             ChaseAccessPolicy.discoveryResearch(customer) != ChaseAccessPolicy.discoveryResearch(synced)) clearDiscovery()
+        if (customer?.userId != synced.userId || !synced.isAdmin || synced.isBanned) {
+            metrics = null
+            directory = null
+            adminSummary = null
+            autoTraderSnapshot = null
+            ledger = null
+            ledgerError = null
+        }
         customer = synced
         if (ChaseAccessPolicy.discovery(synced)) loadMovements()
         if (!ChaseAccessPolicy.basicAI(synced)) {
@@ -1472,8 +1558,10 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         calendarAccountKey = null
         runtimeEntered = false
         customer = null
+        metrics = null
         watchlists = null
         selectedBroker = null
+        roomExpanded = false
         enterAccount = null
         brokers = null
         openTrades = null
@@ -1481,6 +1569,9 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         tradingCalendar = null
         calendarDay = null
         adminSummary = null
+        directory = null
+        ledger = null
+        ledgerError = null
         autoTraderSnapshot = null
         marketScan = null
         screener = null
@@ -1531,38 +1622,32 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
 @Composable
 private fun ChaseScreen(context: Context, model: ChaseModel = viewModel()) {
     val discoverState = key(model.customer?.userId) { androidx.compose.runtime.saveable.rememberSaveableStateHolder() }
-    var destination by androidx.compose.runtime.saveable.rememberSaveable(model.customer?.userId) { mutableStateOf(ChaseDestination.HOME) }
-    var fromEntrance by androidx.compose.runtime.saveable.rememberSaveable(model.customer?.userId) { mutableStateOf(false) }
-    var fromSettings by androidx.compose.runtime.saveable.rememberSaveable(model.customer?.userId) { mutableStateOf(false) }
-    var calendarFromRoom by remember(model.customer?.userId) { mutableStateOf(false) }
+    var stack by androidx.compose.runtime.saveable.rememberSaveable(model.customer?.userId) {
+        mutableStateOf(arrayListOf(ChaseDestination.HOME))
+    }
+    val destination = stack.last()
     var tradeSheet by remember(model.customer?.userId) { mutableStateOf(false) }
 
     fun navigate(to: ChaseDestination) {
         if (to == ChaseDestination.NEW_TRADE) { tradeSheet = true; return }
-        calendarFromRoom = destination == ChaseDestination.BATCAVE && to == ChaseDestination.CALENDAR
-        fromSettings = destination == ChaseDestination.ACCOUNT && to == ChaseDestination.GOLD
-        if (destination != to && to == ChaseDestination.DISCOVER) {
+        if (destination == to) return
+        if (to == ChaseDestination.DISCOVER) {
             model.discoverOpened = elapsed()
             model.loadMovements()
         }
-        if (destination != to) model.beginNavigation()
-        destination = to
+        model.beginNavigation()
+        stack = pushDestination(stack, to)
         model.closeMarket()
     }
     fun back() {
         when {
             model.marketSymbol != null -> model.closeMarket()
-            destination == ChaseDestination.CALENDAR && calendarFromRoom -> {
-                model.enterAccount = model.selectedBroker?.takeIf { it.id == model.calendarAccountKey }
-                navigate(ChaseDestination.BATCAVE)
+            destination == ChaseDestination.BATCAVE && model.roomExpanded -> model.roomExpanded = false
+            stack.size > 1 -> {
+                model.beginNavigation()
+                stack = ArrayList(stack.dropLast(1))
             }
-            destination == ChaseDestination.GOLD && fromSettings -> navigate(ChaseDestination.ACCOUNT)
-            fromEntrance || destination == ChaseDestination.HOME -> {
-                fromEntrance = false
-                model.leaveRuntime()
-                navigate(ChaseDestination.HOME)
-            }
-            else -> navigate(ChaseDestination.HOME)
+            else -> model.leaveRuntime()
         }
     }
     LaunchedEffect(destination, model.runtimeEntered) {
@@ -1572,7 +1657,7 @@ private fun ChaseScreen(context: Context, model: ChaseModel = viewModel()) {
                 ChaseDestination.HOME -> model.ensureDashboard()
                 ChaseDestination.WATCHLISTS -> if (!model.dashboardLoading && model.watchlists == null) model.refresh(1)
                 ChaseDestination.BATCAVE -> if (model.accountsDue()) model.refresh(3)
-                ChaseDestination.ADMIN -> if (model.adminSummary == null) model.loadAdmin()
+                ChaseDestination.ADMIN -> if (model.adminSummary == null || model.directory == null) model.loadAdmin()
                 ChaseDestination.AUTOMATION -> if (model.autoTraderSnapshot == null) model.loadAutoTrader()
                 ChaseDestination.RECENT -> if (ChaseAccessPolicy.discoveryResearch(model.customer)) model.loadRecent()
                 ChaseDestination.DISCOVER -> Unit // Lifecycle-aware customer reads are independent of dashboard initialization.
@@ -1638,7 +1723,7 @@ private fun ChaseScreen(context: Context, model: ChaseModel = viewModel()) {
         title = { Text(model.marketSymbol ?: destination.title, color = SoftGold, fontWeight = FontWeight.Black) },
         navigationIcon = {
             if (model.marketSymbol != null) TextButton(onClick = { model.closeMarket() }) { Text("Back") }
-            else if (destination != ChaseDestination.HOME) TextButton(onClick = { back() }) { Text("Back") }
+            else if (destination != ChaseDestination.HOME || stack.size > 1) TextButton(onClick = { back() }) { Text("Back") }
             else TextButton(onClick = { model.leaveRuntime() }) { Text("Exit") }
         },
         actions = {
@@ -1661,8 +1746,8 @@ private fun ChaseScreen(context: Context, model: ChaseModel = viewModel()) {
             } else if (!model.hasSession) {
                 LoginScreen(context, model)
             } else if (!model.runtimeEntered) {
-                EntranceScreen(context, model, { to -> fromEntrance = true; model.enterRuntime(false); navigate(to) },
-                    { fromEntrance = false; navigate(ChaseDestination.HOME); model.enterRuntime() })
+                EntranceScreen(context, model, { to -> stack = arrayListOf(to); model.enterRuntime(false) },
+                    { stack = arrayListOf(ChaseDestination.HOME); model.enterRuntime() })
             } else {
                 Column(Modifier.fillMaxSize().then(if (destination == ChaseDestination.BATCAVE)
                     Modifier else Modifier.padding(horizontal = 14.dp, vertical = 6.dp))) {
@@ -1679,7 +1764,7 @@ private fun ChaseScreen(context: Context, model: ChaseModel = viewModel()) {
                     metric("composed_frame", started)
                     model.navigationFrame()
                 }
-                key(screen) {
+                discoverState.SaveableStateProvider(screen) {
                 val entry = remember { androidx.compose.animation.core.Animatable(0f) }
                 LaunchedEffect(Unit) { entry.animateTo(1f, tween(180)) }
                 Box(Modifier.fillMaxSize().graphicsLayer {
@@ -1694,8 +1779,10 @@ private fun ChaseScreen(context: Context, model: ChaseModel = viewModel()) {
                     ChaseDestination.ACCOUNT -> AccountScreen(model, context) { navigate(ChaseDestination.GOLD) }
                     ChaseDestination.ADMIN -> AdminPanel(model, ::navigate)
                     ChaseDestination.AUTOMATION -> AutoTraderMonitor(model)
+                    ChaseDestination.SCANNER -> if (ChaseAccessPolicy.discoveryResearch(model.customer))
+                        ResearchObservations(model, ::navigate) else Text("Research access required.")
                     ChaseDestination.RECENT -> RecentObservations(model)
-                    ChaseDestination.DISCOVER -> discoverState.SaveableStateProvider("movements") { DiscoverOpportunities(model, ::navigate) }
+                    ChaseDestination.DISCOVER -> DiscoverOpportunities(model, ::navigate)
                     ChaseDestination.NEW_TRADE -> NewTradeEntry(model)
                     ChaseDestination.TRADER_OS -> TraderOS(model, ::navigate)
                     ChaseDestination.ABOUT -> AboutChase()
@@ -1856,8 +1943,8 @@ private fun TradeHome(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
             model.measureHome()
         }
     }
-    var ticker by remember { mutableStateOf("") }
-    var chosenList by remember { mutableIntStateOf(0) }
+    var ticker by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+    var chosenList by androidx.compose.runtime.saveable.rememberSaveable { mutableIntStateOf(0) }
     var listMenu by remember { mutableStateOf(false) }
     val presets = listOf("TQQQ", "QQQ", "SPY", "NQ=F", "ES=F", "NVDA", "AAPL", "GC=F", "BTC-USD")
     val selected = model.selectedHomeSymbol
@@ -1870,8 +1957,8 @@ private fun TradeHome(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
     }
     val expandedOpen = remember { mutableStateMapOf<String, Boolean>() }
     val expandedPnl = remember { mutableStateMapOf<String, Boolean>() }
-    var showGrouped by remember { mutableStateOf(false) }
-    var showPerformance by remember { mutableStateOf(false) }
+    var showGrouped by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    var showPerformance by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     val currentTrades = matchingTrades.filter { it.brokerConfirmed && it.freshness.equals("fresh", true) }
     val comparableCurrency = currentTrades.mapNotNull { it.currency }.distinct().singleOrNull()
     val knownPnl = if (resolveSelection(model.brokers.orEmpty(), model.selectedBroker)?.stale == false && currentTrades.size == matchingTrades.size && currentTrades.isNotEmpty() && currentTrades.all { it.unrealizedPnl != null } &&
@@ -1932,6 +2019,7 @@ private fun TradeHome(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
                         Text("Loading accounts…", color = Color.LightGray)
                     else if (model.brokers == null) TextButton(onClick = { model.refresh(3) }) { Text("Retry loading accounts") }
                 }
+                if (ChaseAccessPolicy.discoveryResearch(model.customer)) HomeLink("OES Scanner", "discover") { navigate(ChaseDestination.SCANNER) }
                 if (ChaseAccessPolicy.discoveryResearch(model.customer)) HomeLink("Recent Opportunities", "discover") { navigate(ChaseDestination.RECENT) }
                 HomeLink("Live Market", "chart") { model.openMarket(selected) }
             }
@@ -2265,7 +2353,7 @@ private fun AboutChase() {
 @Composable
 private fun CalendarScreen(model: ChaseModel) {
     val calendar = model.tradingCalendar
-    var month by remember { mutableStateOf(YearMonth.now(ZoneId.systemDefault())) }
+    val month = model.calendarMonth
     val days = calendar?.days.orEmpty().associateBy { it.date }
     val offset = month.atDay(1).dayOfWeek.value - 1
     val weekCount = (offset + month.lengthOfMonth() + 6) / 7
@@ -2287,10 +2375,10 @@ private fun CalendarScreen(model: ChaseModel) {
                 }, label = { Text("All") })
             }
             if (!model.calendarAllHistory) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { month = month.minusMonths(1); model.loadCalendar(month) }) { Text("‹") }
+                TextButton(onClick = { model.loadCalendar(month.minusMonths(1)) }) { Text("‹") }
                 Text(month.month.name.lowercase().replaceFirstChar(Char::uppercase) + " " + month.year,
                     Modifier.weight(1f), textAlign = TextAlign.Center, color = SoftGold, fontWeight = FontWeight.Bold)
-                TextButton(onClick = { month = month.plusMonths(1); model.loadCalendar(month) },
+                TextButton(onClick = { model.loadCalendar(month.plusMonths(1)) },
                     enabled = month < YearMonth.now(ZoneId.systemDefault())) { Text("›") }
                 TextButton(onClick = { model.loadCalendar(month) }, enabled = !model.busy) { Text("Refresh") }
             }
@@ -2837,6 +2925,7 @@ internal fun NewTradeEntry(model: ChaseModel) {
         entryNumber != null && quantityNumber != null && (stop.isBlank() || stopNumber != null) &&
         (target.isBlank() || targetNumber != null)
     if (officialDraft && officialAccount != null) {
+        BackHandler { officialDraft = false }
         OfficialOrderDraftPane(model, officialAccount, symbol) { officialDraft = false }
         return
     }
@@ -2960,7 +3049,7 @@ private fun BatCave(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
 
 @Composable
 private fun AdminPanel(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
-    if (model.customer?.isAdmin != true) { ChaseCard { Text("Administrator access required.") }; return }
+    if (model.customer?.isAdmin != true || model.customer?.isBanned != false) { ChaseCard { Text("Administrator access required.") }; return }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Text("Admin Panel", color = SoftGold, fontSize = 27.sp, fontWeight = FontWeight.Black)
         ChaseCard { Text("Customer access", color = SoftGold, fontWeight = FontWeight.Bold)
@@ -2972,27 +3061,34 @@ private fun AdminPanel(model: ChaseModel, navigate: (ChaseDestination) -> Unit) 
         ChaseCard { Text("Operations", color = SoftGold, fontWeight = FontWeight.Bold)
             Text("Auto Trader · monitoring", Modifier.fillMaxWidth().clickable { navigate(ChaseDestination.AUTOMATION) },
                 color = SoftGold, fontWeight = FontWeight.Bold)
-            Text("Read-only owner operating state", color = Color.LightGray, fontSize = 12.sp) }
+            Text("Observe accounts and configure watch preferences", color = Color.LightGray, fontSize = 12.sp) }
         ChaseCard { Text("Customer administration", color = SoftGold, fontWeight = FontWeight.Bold)
-            Text("Management controls are pending Android parity and authorization review.") }
+            Button(onClick = model::loadAdmin, enabled = !model.busy) { Text("Refresh customers") }
+            model.adminSummary?.counts?.forEach { (label,value) ->
+                Text(label.replace('_',' ') + ": " + (value ?: "unknown"))
+            }
+            ProductMetrics(model)
+            CustomerDirectory(model) }
     }
 }
 
 @Composable
 private fun AutoTraderMonitor(model: ChaseModel) {
-    if (model.customer?.isAdmin != true) { ChaseCard { Text("Administrator access required.") }; return }
+    if (model.customer?.isAdmin != true || model.customer?.isBanned != false) { ChaseCard { Text("Administrator access required.") }; return }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         Text("Auto Trader", color = SoftGold, fontSize = 27.sp, fontWeight = FontWeight.Black)
         ChaseCard { Text("Monitoring", color = SoftGold, fontWeight = FontWeight.Bold)
             val state = model.autoTraderSnapshot
             if (state == null) Text("Live operations snapshot unavailable; trading state is unknown.") else {
                 Text("Mode: ${state.mode ?: "unknown"}")
-                Text("Trading enabled: ${state.tradingEnabled}", color = if (state.tradingEnabled) Warning else Success)
+                Text("Trading enabled: ${state.tradingEnabled ?: "unknown"}", color = if (state.tradingEnabled != false) Warning else Success)
                 Text("Risk: ${state.riskStatus ?: "unknown"} • Recovery: ${state.recovery ?: "unknown"}")
                 state.blocker?.let { Text(it, color = Warning) }
                 state.generatedAt?.let { Text("Snapshot: $it", color = Color.LightGray, fontSize = 12.sp) }
             }
-            Text("Execution controls are disabled in Android.", color = Warning) }
+            Text("Execution controls are disabled in Android.", color = Warning)
+            Button(onClick = model::loadAutoTrader, enabled = !model.busy) { Text("Refresh monitoring") } }
+        OperationsDetails(model)
     }
 }
 
@@ -3324,4 +3420,9 @@ private fun GoldAccess(activity: Activity, model: ChaseModel) {
         text = { Text("Deleting your ChaseINGreen account does not cancel store subscriptions. Cancel them in the store first to avoid renewal charges. Account deletion is permanent. Your identity-provider login may remain.") },
         confirmButton = { TextButton(onClick = { confirmDelete = false; model.deleteAccount() }) { Text("Delete permanently") } },
         dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } })
+}
+
+internal fun pushDestination(stack: List<ChaseDestination>, to: ChaseDestination): ArrayList<ChaseDestination> {
+    val existing = stack.indexOf(to)
+    return ArrayList(if (existing < 0) stack + to else stack.take(existing + 1))
 }

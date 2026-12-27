@@ -16,7 +16,6 @@ import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.zIndex
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.semantics.*
-import androidx.activity.compose.BackHandler
 import kotlin.math.abs
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -162,7 +161,13 @@ internal fun BrokerRoomCarousel(model: ChaseModel, navigate: (ChaseDestination) 
     var turn by rememberSaveable(owner) { mutableIntStateOf(rooms.indexOfFirst {
         it.matches(model.selectedBroker?.broker.orEmpty())
     }.coerceAtLeast(0)) }
-    var expanded by rememberSaveable(owner) { mutableStateOf(entering != null) }
+    var expanded by model::roomExpanded
+    LaunchedEffect(entering) {
+        if (entering != null) {
+            turn = rooms.indexOfFirst { it.matches(entering.broker) }.coerceAtLeast(0)
+            expanded = true
+        }
+    }
     val lifecycle = (context as androidx.activity.ComponentActivity).lifecycle
     LaunchedEffect(owner, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
@@ -190,7 +195,7 @@ internal fun BrokerRoomCarousel(model: ChaseModel, navigate: (ChaseDestination) 
     val color = broker.accent
     val rotation = animateFloatAsState(turn.toFloat(), tween(850, easing = roomCurve), label = "Rotation")
     val depth = animateFloatAsState(if (expanded) 1f else 0f, tween(850, easing = roomCurve), label = "Enter room")
-    BackHandler(enabled = expanded) { expanded = false }
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
         RoomAtmosphere(color)
         val w = maxWidth
@@ -199,8 +204,9 @@ internal fun BrokerRoomCarousel(model: ChaseModel, navigate: (ChaseDestination) 
         val workspaceHeight = maxOf(300.dp, h - 12.dp)
         val stageHeight = if (expanded) workspaceHeight else cardHeight
         val cardWidth = minOf(280.dp, w * .72f)
-        val heading = rememberScrollState()
-        LaunchedEffect(expanded) { heading.scrollTo(0) }
+        val carouselScroll = rememberScrollState()
+        val detailScroll = rememberScrollState()
+        val heading = if (expanded) detailScroll else carouselScroll
         Column(Modifier.fillMaxSize().verticalScroll(heading, enabled = !expanded),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (!expanded) Column(Modifier.padding(horizontal = 32.dp).padding(top = 16.dp),
@@ -225,8 +231,17 @@ internal fun BrokerRoomCarousel(model: ChaseModel, navigate: (ChaseDestination) 
                     val offset = Math.floorMod(index - selected + 2, 4) - 2
                     val entered = expanded && front
                     val cardShape = remember { RoundedCornerShape(25.dp) }
-                    var filter by remember { mutableStateOf(RoomFilter.Active) }
-                    var reviewKey by remember { mutableStateOf(entering?.takeIf { room.matches(it.broker) }) }
+                    var filter by rememberSaveable { mutableStateOf(RoomFilter.Active) }
+                    val workspaceScroll = rememberScrollState()
+                    var selectedGroup by rememberSaveable { mutableStateOf("All groups") }
+                    var reviewKey by rememberSaveable { mutableStateOf(entering?.takeIf { room.matches(it.broker) }) }
+                    LaunchedEffect(entering) {
+                        if (entering != null && room.matches(entering.broker)) {
+                            reviewKey = entering
+                            filter = RoomFilter.Active
+                            selectedGroup = "All groups"
+                        }
+                    }
                     LaunchedEffect(model.selectedBroker) {
                         if (reviewKey != model.selectedBroker && reviewKey?.let { key ->
                             resolveSelection(filterRoom(model.brokers.orEmpty(), RoomFilter.Active), key)
@@ -237,11 +252,11 @@ internal fun BrokerRoomCarousel(model: ChaseModel, navigate: (ChaseDestination) 
                     val faces = if (prepare) listOf(false, true) else listOf(entered)
                     faces.forEach { inside -> key(inside) {
                     val entries = remember(roster, inside, filter) { filterRoom(roster, if (inside) filter else RoomFilter.Active) }
-                    val scroll = rememberScrollState()
+                    val scroll = if (inside) workspaceScroll else rememberScrollState()
                     val density = androidx.compose.ui.platform.LocalDensity.current
                     LaunchedEffect(inside, reviewKey) {
                         if (!inside) scroll.scrollTo(0)
-                        else if (reviewKey != null) {
+                        else if (reviewKey != null && scroll.value == 0) {
                             // Keep the chosen card and first details together on short screens.
                             val target = with(density) { 500.dp.roundToPx() }
                             if (scroll.value < target) scroll.animateScrollTo(target)
@@ -317,7 +332,7 @@ internal fun BrokerRoomCarousel(model: ChaseModel, navigate: (ChaseDestination) 
                         } else {
                             TextButton(onClick = { expanded = false }) { Text("‹ Back to room", color = room.accent) }
                             BrokerConnections(model, room)
-                            var selectedGroup by remember { mutableStateOf("All groups") }
+
                             val activeAccounts = remember(roster) { filterRoom(roster, RoomFilter.Active) }
                             val visible = groupRoomAccounts(entries, groups, selectedGroup)
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

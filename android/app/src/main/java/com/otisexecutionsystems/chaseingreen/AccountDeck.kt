@@ -20,7 +20,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 internal data class AccountKey(val id: String, val broker: String, val connection: String?,
-                               val canonical: String?, val native: String?, val number: String? = null)
+                               val canonical: String?, val native: String?, val number: String? = null) : java.io.Serializable
 internal fun BrokerAccount.key() = AccountKey(id, broker, connectionId, canonicalId, accountId, number)
 
 private val excluded = Regex("(^|[^a-z])(inactive|failed|failure|disconnected|historical|archived|deleted|revoked|closed|expired|disabled|ignored|suspended|blocked|terminated|breached|unlinked|deactivated|offline|error|unavailable)([^a-z]|$)")

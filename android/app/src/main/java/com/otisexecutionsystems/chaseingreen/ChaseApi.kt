@@ -424,15 +424,52 @@ internal class ChaseApi {
         val json = JSONObject(get("/admin/dashboard", token))
         val users = json.optJSONObject("users")
         val trades = json.optJSONObject("trades")
-        return AdminSummary(users?.optInt("total"), users?.optInt("gold"),
-            trades?.optInt("open"), trades?.optInt("closed"))
+        fun JSONObject?.count(key: String) = (this?.opt(key) as? Int)?.takeIf { it >= 0 }
+        return AdminSummary(users.count("total"), users.count("gold"), trades.count("open"), trades.count("closed"),
+            listOf("free","premium","paid_gold","sandbox_gold","admin","banned","secret_non_admin_count","secret_access_count")
+                .associateWith { users.count(it) })
+    }
+
+    suspend fun productMetrics(token: String, window: String): Map<String,List<String>> {
+        require(window in metricWindows)
+        val data = JSONObject(get("/admin/dashboard/product-intelligence?window=$window",token))
+        require(data.getString("window") == window)
+        return metricSections(data)
+    }
+
+    suspend fun customers(token: String) = JSONArray(get("/admin/users", token)).objects().map(::adminRecord)
+
+    suspend fun editCustomer(token: String, record: AdminRecord, changes: Map<String,String>) {
+        val id = java.util.UUID.fromString(record.id)
+        val receipt = JSONObject(request("/admin/users/$id", token, "PATCH", customerPatch(changes).toString()))
+        require(adminRecord(receipt).id == record.id)
     }
 
     suspend fun autoTraderSnapshot(token: String): AutoTraderSnapshot {
         val json = JSONObject(get("/admin/auto-trader/snapshot", token))
         return AutoTraderSnapshot(json.text("generated_at"), json.text("mode"),
-            json.text("blocker"), json.optBoolean("trading_enabled"),
-            json.text("risk_status"), json.text("recovery"))
+            json.text("blocker"), json.opt("trading_enabled") as? Boolean,
+            json.text("risk_status"), json.text("recovery"), json.optInt("revision",-1),
+            json.optJSONArray("watch")?.objects().orEmpty().map {
+                WatchPreference(it.getString("id"), it.getString("label"), it.getBoolean("enabled"), it.getInt("priority"))
+            }, json.optJSONArray("accounts")?.objects().orEmpty().map {
+                listOf("provider","label","status","protection","eligibility","last_sync").joinToString(" · ") { key -> it.text(key) ?: "unknown" }
+            }, json.text("last_observation_cycle"), json.text("last_decision"))
+    }
+
+    suspend fun events(token: String, cursor: String?): EventPage {
+        val query = cursor?.let { "?cursor=" + java.net.URLEncoder.encode(it, "UTF-8") }.orEmpty()
+        val page = JSONObject(get("/admin/auto-trader/events$query", token))
+        return EventPage(page.getJSONArray("events").objects().map { row ->
+            listOf("at","instrument","new_state","type","source").joinToString(" · ") { row.text(it) ?: "unknown" } +
+                " " + row.optJSONArray("reasons")?.join(", ").orEmpty()
+        }, page.text("next_cursor"))
+    }
+
+    suspend fun saveWatch(token: String, revision: Int, items: List<WatchPreference>) {
+        val result = JSONObject(request("/admin/auto-trader/watch-universe", token, "PUT",
+            watchPatch(revision, items).toString()))
+        require(result.opt("saved") == true && result.opt("trading_enabled") == false && result.getInt("revision") > revision)
     }
 
     suspend fun movements(token: String, provider: String, selected: Boolean) = withContext(Dispatchers.Default) {
@@ -840,9 +877,10 @@ internal data class TradeAlert(val symbol: String?, val title: String?, val mess
     val responseOptions: List<String>, val flashAlert: Boolean, val confidence: Int?, val marketPhase: String?,
     val tradeState: String?, val plainEnglish: String?, val scenario: String?, val nextExpectedEvent: String?,
     val protectionState: String?, val givebackPercent: Double?, val sessionContext: String?)
-internal data class AdminSummary(val users: Int?, val goldUsers: Int?, val openTrades: Int?, val closedTrades: Int?)
+internal data class AdminSummary(val users: Int?, val goldUsers: Int?, val openTrades: Int?, val closedTrades: Int?, val counts: Map<String,Int?>)
 internal data class AutoTraderSnapshot(val generatedAt: String?, val mode: String?, val blocker: String?,
-    val tradingEnabled: Boolean, val riskStatus: String?, val recovery: String?)
+    val tradingEnabled: Boolean?, val riskStatus: String?, val recovery: String?, val revision: Int,
+    val watch: List<WatchPreference>, val accounts: List<String>, val cycle: String?, val decision: String?)
 internal data class ScreenerSnapshot(val availability: String, val status: String, val evaluatedAt: String?,
     val candidates: List<ScreenerCandidate>, val expiresAt: String?, val universeCount: Int?,
     val observedCount: Int?, val rankedCount: Int?, val scannedCount: Int?, val unavailableCount: Int?,
@@ -879,3 +917,71 @@ internal data class MarketCandle(val timestamp: String?, val close: Double,
     val provider: String? = null, val dataStatus: String? = null, val effectiveTimeframe: String? = null,
     val volume: Double? = null, val volumeKind: String? = null, val sessionId: String? = null,
     val finality: String? = null)
+
+private fun JSONArray.objects() = List(length()) { getJSONObject(it) }
+internal data class WatchPreference(val id: String, val label: String, val enabled: Boolean, val priority: Int)
+internal data class EventPage(val rows: List<String>, val cursor: String?)
+internal data class AdminRecord(val id: String, val subject: String, val email: String, val effective: String,
+    val fields: Map<String,String>, val activity: String, val goldMember: Boolean?)
+
+internal val profileFields = mapOf("alias" to "Alias", "tester_group" to "Tester group",
+    "app_version_label" to "Version label", "notes" to "Notes")
+internal val plans = listOf("automatic","gold","admin")
+internal fun adminRecord(row: JSONObject): AdminRecord {
+    val fields = profileFields.keys.associateWith { if (row.isNull(it)) "" else row.getString(it) } +
+        mapOf("plan" to row.optString("admin_plan_override").takeIf { it in plans }.orEmpty().ifEmpty { "automatic" },
+            "is_secret" to row.getBoolean("is_secret").toString(), "is_banned" to row.getBoolean("is_banned").toString())
+    return AdminRecord(row.getString("id"),row.getString("auth0_user_id"),
+        if (row.isNull("email")) "No email" else row.getString("email"),row.getString("plan"),fields,
+        "Logins: " + (row.opt("login_count") as? Number ?: "unknown") +
+            " · Active in 24h: " + (row.opt("recently_active") as? Boolean ?: "unknown"),
+        row.optJSONObject("membership_reporting")?.opt("gold_member") as? Boolean)
+}
+internal fun customerPatch(changes: Map<String,String>): JSONObject {
+    require(changes.isNotEmpty())
+    val json = JSONObject()
+    changes.forEach { (field,value) ->
+        when (field) {
+            in profileFields -> json.put(field, if (value.isBlank()) JSONObject.NULL else value.trim())
+            "plan" -> { require(value in plans); json.put(field,value) }
+            "is_banned","is_secret" -> json.put(field,value.toBooleanStrict())
+            else -> error("Unsupported field")
+        }
+    }
+    return json
+}
+internal fun watchPatch(revision: Int, items: List<WatchPreference>): JSONObject {
+    require(revision >= 0 && items.size == 11 && items.distinctBy { it.id }.size == 11)
+    val rows = JSONArray()
+    items.forEach {
+        require(it.priority in 0..100 && it.id.isNotBlank())
+        rows.put(JSONObject().put("id",it.id).put("priority",it.priority).put("enabled",it.enabled))
+    }
+    return JSONObject().put("revision",revision).put("instruments",rows)
+}
+
+internal val metricWindows = mapOf("today" to "Today", "7d" to "7 days", "30d" to "30 days",
+    "90d" to "90 days", "all" to "Retained history")
+internal fun metricSections(data: JSONObject): Map<String,List<String>> {
+    fun String.label() = replace('_',' ').replaceFirstChar { it.uppercase() }
+    fun JSONObject.value(key: String) = if (isNull(key)) "unknown" else get(key).toString()
+    fun JSONObject.lines() = keys().asSequence().sorted().map { it.label() + ": " + value(it) }.toList()
+    return buildMap {
+        put("Coverage",listOf("Available since (UTC): " + data.value("available_since"),
+            "Collection enabled: " + data.value("collection_enabled"),
+            "Partial sample: " + data.value("sample_truncated"),
+            "Mark and P/L disagreements: " + data.value("same_request_mark_pl_disagreements")))
+        for (key in listOf("overview","features","daily_active","new_accounts_by_day","platform_event_counts",
+            "device_event_counts","os_event_counts","release_active_accounts","plan_accounts","plan_active_accounts",
+            "pipeline_event_counts","broker_outcomes_by_release","reliability_categories","workflow_completions","recording_health")) {
+            data.optJSONObject(key)?.let { put(key.label(), it.lines()) }
+        }
+        data.optJSONObject("brokers")?.let { brokers ->
+            brokers.keys().forEach { provider -> put("Broker · $provider",brokers.getJSONObject(provider).lines()) }
+        }
+        for (key in listOf("account_inventory","connection_inventory")) {
+            data.optJSONArray(key)?.let { put(key.label(),it.objects().map { row -> row.lines().joinToString(" · ") }) }
+        }
+        data.optJSONArray("limitations")?.let { list -> put("Limitations",List(list.length()) { list.getString(it) }) }
+    }
+}

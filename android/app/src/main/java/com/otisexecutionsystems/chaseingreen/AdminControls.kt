@@ -1,0 +1,155 @@
+package com.otisexecutionsystems.chaseingreen
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+
+@Composable
+internal fun CustomerDirectory(model: ChaseModel) {
+    var query by rememberSaveable { mutableStateOf("") }
+    var selected by remember { mutableStateOf<AdminRecord?>(null) }
+    val rows = model.directory
+    if (rows == null) {
+        Text(if (model.busy) "Loading directory…" else "Directory unavailable. Refresh to retry.")
+        return
+    }
+    val members = if (rows.all { it.goldMember != null }) rows.count { it.goldMember == true } else null
+    Text("Directory: ${rows.size} · Gold members: ${members ?: "unknown"}")
+    val stats = model.adminSummary
+    if (stats != null && (stats.users != rows.size || (members != null && stats.goldUsers != null && stats.goldUsers != members)))
+        Text("Directory and dashboard totals do not reconcile. Refresh before editing.")
+    OutlinedTextField(query, { query = it }, label = { Text("Search email, alias or group") }, singleLine = true)
+    val matches = rows.filter { row ->
+        listOf(row.email,row.fields["alias"],row.fields["tester_group"]).any { it?.contains(query,true) == true }
+    }
+    var page by remember(query,rows) { mutableIntStateOf(0) }
+    Text("${matches.size} matches")
+    matches.drop(page*10).take(10).forEach { row ->
+        TextButton(onClick = { selected = row }, enabled = !model.busy) {
+            Text(row.email + " · " + row.effective + if (row.fields["is_banned"] == "true") " · banned" else "")
+        }
+    }
+    Row {
+        if (page > 0) TextButton({ page-- }) { Text("Previous") }
+        if ((page+1)*10 < matches.size) TextButton({ page++ }) { Text("Next") }
+    }
+    selected?.takeIf { it in rows }?.let { row ->
+        var values by remember(row) { mutableStateOf(row.fields) }
+        var confirm by remember(row) { mutableStateOf(false) }
+        val changes = values.filter { (field,value) -> row.fields[field] != value }
+        val self = model.customer?.userId == row.subject
+        fun dismiss() { if (confirm) confirm = false else selected = null }
+        AlertDialog(onDismissRequest = ::dismiss,
+            title = { Text(if (confirm) "Confirm customer changes" else "Customer details") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(row.email)
+                    Text("Effective plan: " + row.effective)
+                    Text(row.activity)
+                    if (confirm) changes.forEach { (key,value) ->
+                        Text(key.replace('_',' ') + " → " + value.ifBlank { "Clear" })
+                    } else {
+                        profileFields.forEach { (field,label) ->
+                            OutlinedTextField(values.getValue(field), { values = values + (field to it) },
+                                label = { Text(label) }, singleLine = field != "notes")
+                        }
+                        Text("Plan override")
+                        plans.forEach { plan ->
+                            FilterChip(values["plan"] == plan, { values = values + ("plan" to plan) },
+                                { Text(plan) }, enabled = !self)
+                        }
+                        mapOf("is_secret" to "Secret access","is_banned" to "Banned").forEach { (field,label) ->
+                            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                                Checkbox(values[field] == "true", { values = values + (field to it.toString()) },
+                                    enabled = !(self && field == "is_banned"))
+                                Text(label)
+                            }
+                        }
+                    }
+                }
+            },
+            dismissButton = { TextButton(::dismiss) { Text(if (confirm) "Edit" else "Cancel") } },
+            confirmButton = {
+                TextButton({
+                    if (confirm) { model.saveCustomer(row,changes); selected = null } else confirm = true
+                }, enabled = changes.isNotEmpty() && !model.busy) { Text(if (confirm) "Save" else "Review") }
+            })
+    }
+}
+
+@Composable
+internal fun OperationsDetails(model: ChaseModel) {
+    Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        model.autoTraderSnapshot?.let { state ->
+            Text("Last cycle: " + (state.cycle ?: "unknown"))
+            Text("Last decision: " + (state.decision ?: "unknown"))
+            Text("Broker evidence · status, protection, eligibility and sync")
+            var filter by remember(state) { mutableStateOf("") }
+            OutlinedTextField(filter, { filter = it }, label = { Text("Filter broker evidence") },singleLine = true)
+            state.accounts.filter { it.contains(filter,true) }.ifEmpty { listOf("No matching account evidence.") }.forEach { Text(it) }
+            Text("Observation preferences · no orders")
+            var draft by remember(state) { mutableStateOf(state.watch) }
+            val editable = state.revision >= 0 && state.tradingEnabled == false && state.watch.size == 11 && !model.busy
+            draft.forEachIndexed { i,item ->
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Checkbox(item.enabled, { enabled ->
+                        draft = draft.toMutableList().apply { set(i,item.copy(enabled = enabled)) }
+                    }, enabled = editable)
+                    Text(item.label, Modifier.weight(1f))
+                    TextButton({
+                        draft = draft.toMutableList().apply {
+                            add(i-1,removeAt(i))
+                        }.mapIndexed { index, entry -> entry.copy(priority = index) }
+                    },enabled = editable && i > 0) { Text("Move up") }
+                }
+            }
+            Button({ model.saveWatch(state,draft) },enabled = editable && draft != state.watch) { Text("Save observation list") }
+        }
+        Text("Decision history · recorded events only",style = MaterialTheme.typography.titleLarge)
+        TextButton({ model.loadLedger() },enabled = !model.busy) { Text("Refresh history") }
+        model.ledgerError?.let { Text(it) }
+        model.ledger?.let { ledger ->
+            if (ledger.rows.isEmpty()) Text("No recorded decisions returned.")
+            ledger.rows.forEach { Text(it); HorizontalDivider() }
+            ledger.cursor?.let { cursor ->
+                TextButton({ model.loadLedger(cursor) },enabled = !model.busy) { Text("Older decisions") }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ProductMetrics(model: ChaseModel) {
+    var open by remember { mutableStateOf(false) }
+    TextButton({
+        open = true
+        model.loadMetrics(model.metricsWindow)
+    },enabled = !model.busy) { Text("Product metrics") }
+    if (!open) return
+    AlertDialog(onDismissRequest = { open = false }, title = { Text("Product metrics · UTC") },
+        confirmButton = { TextButton({ open = false }) { Text("Back") } },
+        dismissButton = {
+            TextButton({ model.loadMetrics(model.metricsWindow) },enabled = !model.busy) { Text("Refresh") }
+        },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                metricWindows.forEach { (key,title) ->
+                    FilterChip(model.metricsWindow == key,{ model.loadMetrics(key) },{ Text(title) },enabled = !model.busy)
+                }
+                val sections = model.metrics
+                if (sections == null) Text(if (model.busy) "Loading…" else model.message ?: "Metrics unavailable.")
+                sections?.forEach { (name,rows) ->
+                    key(model.metricsWindow,name) {
+                        var expanded by remember { mutableStateOf(name == "Coverage" || name == "Overview") }
+                        TextButton({ expanded = !expanded }) { Text((if (expanded) "− " else "+ ") + name) }
+                        if (expanded) rows.ifEmpty { listOf("No observations collected.") }.forEach { Text(it) }
+                    }
+                }
+            }
+        })
+}
