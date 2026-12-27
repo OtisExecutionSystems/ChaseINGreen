@@ -86,6 +86,11 @@ import SwiftUI
                 let current = rows.filter { ($0.quote.observed ?? .infinity) <= now && ($0.quote.expires ?? 0) > now }.count
                 let code = 10 + (DiscoverSource.providers.firstIndex(of: provider) ?? 7)
                 print("[Navigation] count=\(code) included=\(rows.count) priced=\(priced) excluded=\(current) unpriced=\(rows.count-changed) elapsedMs=\((tick-began)*1000)")
+                let volumes = rows.filter { ($0.quote.volume ?? -1) >= 0 && $0.quote.volumeUnit != nil && $0.quote.volumeWindow != nil }.count
+                let historical = rows.filter { $0.quote.delivery == "historical" }.count
+                let receipts = rows.compactMap { $0.quote.received ?? $0.quote.volumeReceived }.filter { $0 > 0 && $0 <= now }
+                let age = receipts.max().map { (now - $0) * 1000 } ?? 0
+                print("[Navigation] count=\(code+10) included=\(volumes) priced=\(receipts.count) excluded=\(historical) elapsedMs=\(age)")
                 if let requestStart, changed > 0 {
                     print("[Navigation] count=0 elapsedMs=\((tick-requestStart)*1000)")
                     self.requestStart = nil
@@ -119,8 +124,8 @@ import SwiftUI
                 }
                 failed.insert(provider)
             }
-            // Wake promptly when a user selects a broker with foreground-only reads.
-            let seconds = provider == .aqua_perps ? 120 : provider.isPublicMarket ? 8 : foreground ? 10 : 60
+            // Wake promptly when a user selects a broker with on-demand refreshes.
+            let seconds = provider == .aqua_perps ? 120 : provider.isPublicMarket ? 4 : provider == .ibkr ? 15 : 6
             guard !Task.isCancelled, auth.isCurrentSession(generation) else { return }
             if provider.isPublicMarket || provider == .aqua_perps {
                 do { try await Task.sleep(for: .seconds(seconds)) } catch { return }

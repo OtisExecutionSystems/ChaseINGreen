@@ -655,9 +655,14 @@ struct MovementSnapshot: Sendable {
         let executionAuthority: Bool
         var accountId, connectionId: UUID?
         var delivery, basis: String?
+        var volume, received, volumeReceived: Double?
+        var volumeUnit, volumeWindow: String?
 
         enum CodingKeys: String, CodingKey {
-            case native, symbol, currency, product, provider, price, observed, expires, delivery, basis
+            case native, symbol, currency, product, provider, price, observed, expires, delivery, basis, volume, received
+            case volumeUnit = "volume_unit"
+            case volumeWindow = "volume_window"
+            case volumeReceived = "volume_received"
             case changePct = "change_pct"
             case accountId = "account_id"
             case connectionId = "connection_id"
@@ -691,6 +696,7 @@ struct MovementSnapshot: Sendable {
                 let label = stock.delivery(at: now, expired: false)
                 return label == "Live observation" ? nil : label
             }
+            if quote.delivery == "historical" { return "Historical" }
             guard let end = quote.expires, end > now.timeIntervalSince1970 else { return "Stale" }
             guard let time = quote.observed else { return "Time unknown" }
             guard time <= now.timeIntervalSince1970 else { return "Time unknown" }
