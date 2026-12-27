@@ -78,4 +78,46 @@ class DiscoverMovementsTest {
         assertEquals("TEST-USD",catalog.unpriced.single().native)
         assertTrue(catalog.prices.isEmpty())
     }
+
+    @Test fun sortingNeverQualifies() {
+        fun item(name: String, move: Double?, price: Double, volume: Double?) =
+            row.copy(symbol=name, identity=name, momentum=move, price=price, volume=volume)
+        val rows = listOf(item("A",1.0,8.0,null), item("B",4.0,2.0,0.0), item("C",2.0,3.0,8.0),
+            item("D",-1.0,2.0,null), item("E",-4.0,1.0,null), item("F",null,3.0,null))
+        fun names(sort: DiscoverSort, group: Movement? = Movement.UP) =
+            sortedGroups(rows, sort).getValue(group).joinToString("") { it.symbol }
+        assertEquals("BCA", names(DiscoverSort.Movement))
+        assertEquals("ED", names(DiscoverSort.Movement, Movement.DOWN))
+        assertEquals("CBA", names(DiscoverSort.Volume))
+        assertEquals("ACB", names(DiscoverSort.Price))
+        assertEquals("ABC", names(DiscoverSort.Ticker))
+        DiscoverSort.entries.forEach {
+            assertEquals("F", names(it, null))
+            assertEquals(rows.toSet(), sortedGroups(rows, it).values.flatten().toSet())
+        }
+        assertTrue(tickerMatch("xbt", "BTC/USD", "XXBTZUSD"))
+        assertEquals("—", rows.last().percentLabel())
+    }
+
+    @Test fun spotComparisonRequiresAnExactRecentBinding() {
+        val sample = row.copy(provider="robinhood", midpoint=true, momentum=null, price=10.0,
+            movementAccount="a", movementConnection="c")
+        val first = sample.copy(identity=sample.instrument().identity)
+        val later = first.copy(price=11.0, observed=now.plusSeconds(5))
+        fun compare(second: ScanRow): ScanRow {
+            val refs = SpotReferences()
+            refs.apply(MovementCatalog(listOf(first)), now)
+            refs.apply(MovementCatalog(emptyList(),listOf(first.instrument())),now.plusSeconds(2))
+            return refs.apply(MovementCatalog(listOf(second)), second.observed).single()
+        }
+        assertEquals(10.0, compare(later).momentum!!, 0.0001)
+        assertEquals("previous_observation", compare(later).basis)
+        assertNull(compare(later.copy(movementAccount="b")).momentum)
+        assertNull(compare(later.copy(receiptOnly=true)).momentum)
+        assertNull(compare(later.copy(midpoint=false)).momentum)
+        assertNull(compare(later.copy(observed=now)).momentum)
+        assertNull(compare(later.copy(observed=now.plusSeconds(301),expires=now.plusSeconds(310),
+            batchExpiry=now.plusSeconds(310))).momentum)
+        assertEquals(-2.0, compare(later.copy(momentum=-2.0)).momentum!!, 0.0)
+    }
 }

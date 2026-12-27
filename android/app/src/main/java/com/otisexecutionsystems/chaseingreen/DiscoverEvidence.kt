@@ -238,14 +238,14 @@ internal fun decodeMovements(body: org.json.JSONObject, provider: String, now: I
             val account = if (item.isNull("account_id")) null else field("account_id")
             val connection = if (item.isNull("connection_id")) null else field("connection_id")
             require((account == null) == (connection == null))
-            if (provider == "coinbase") require(product == "spot")
+            if (provider == "ibkr") require(native.all { it in '0'..'9' })
+            if (provider == "coinbase" || provider == "robinhood") require(product == "spot")
             if (provider == "kraken") require(product == "spot" && currency == "USD")
             val listing = MovementInstrument(provider, native, field("symbol"), product, currency, account, connection)
             if (!seen.add(listing.identity)) duplicates.add(listing.identity)
-            if (item.isNull("price")) {
-                unpriced.add(listing)
-                return@runCatching
-            }
+            // A valid listing survives a missing, malformed, future or stale quote.
+            unpriced.add(listing)
+            if (item.isNull("price")) return@runCatching
             val at = item.time(if (receiptOnly) "received" else "observed")
             val end = item.time("expires")
             val received = if (item.isNull("received")) at else item.time("received")
@@ -253,13 +253,9 @@ internal fun decodeMovements(body: org.json.JSONObject, provider: String, now: I
                 "kraken", "coinbase" -> 30
                 else -> 15
             }
-            if (end <= now.seconds() && at <= received && received < end && end <= at + ttl) {
-                unpriced.add(listing)
-                return@runCatching
-            }
             require(validWindow(at, received, end, now.seconds(), ttl))
             val change = (item.opt("change_pct") as? Number)?.toDouble()?.takeIf { it.isFinite() }
-            prices += ScanRow(listing.symbol, item.price("price"), Instant.parse(epochLabel(at)), Instant.parse(epochLabel(end)),
+            prices += ScanRow(listing.symbol, item.price("price"), Instant.ofEpochMilli((at * 1000).toLong()), Instant.ofEpochMilli((end * 1000).toLong()),
                 true, if (item.opt("delivery") == "delayed") "delayed" else "informational",
                 null, null, null, null, null, change,
                 provider = provider, native = native, product = product, currency = currency,
@@ -267,7 +263,9 @@ internal fun decodeMovements(body: org.json.JSONObject, provider: String, now: I
                 basis = item.opt("basis") as? String,
                 midpoint = item.opt("delivery") == "midpoint",
                 identity = listing.identity,
-                receiptOnly = receiptOnly, received = Instant.parse(epochLabel(received)))
+                volume = item.optString("volume").toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 },
+                receiptOnly = receiptOnly, received = Instant.ofEpochMilli((received * 1000).toLong()))
+            unpriced.removeAt(unpriced.lastIndex)
         }
     }
     return MovementCatalog(prices.filterNot { it.identity in duplicates }, unpriced.filterNot { it.identity in duplicates })

@@ -32,7 +32,7 @@ class DiscoverJourneyTest {
         foregroundProviders.forEach { model.movementLoading[it] = true }
         val products = listOf("equity","spot","PERPETUAL","CFD","perpetual","spot","spot")
         movementProviders.forEachIndexed { index, source ->
-            val row = first.copy(provider=source, symbol="TEST$index", native="NATIVE$index",
+            val row = first.copy(provider=source, symbol="TEST$index", native=if (index == 0) "12345" else "NATIVE$index",
                 product=products[index], identity="$source:$index")
             model.movementCache[source] = listOf(row, row.copy(symbol="EVEN$index",identity="even$index",momentum=0.0),
                 row.copy(symbol="FALL$index",identity="fall$index",momentum=-1.25))
@@ -47,6 +47,13 @@ class DiscoverJourneyTest {
                 }
             }
         }
+        compose.onNodeWithText("Sort ·",substring=true).performClick()
+        compose.onNodeWithText("Volume").performClick()
+        compose.onNodeWithText("Search ticker").performTextInput("native6")
+        compose.onNodeWithText("TEST6").assertIsDisplayed()
+        compose.onNodeWithText("TEST0").assertDoesNotExist()
+        compose.onNode(hasSetTextAction()).performTextClearance()
+        compose.onNode(hasSetTextAction()).performImeAction()
         compose.onNodeWithText("Long").performClick()
         compose.onNodeWithText("EVEN0").assertDoesNotExist()
         compose.onNodeWithText("TEST0").assertIsDisplayed()
@@ -60,11 +67,35 @@ class DiscoverJourneyTest {
             compose.onNodeWithText(marketSource(source)).performScrollTo().performClick()
             compose.onNodeWithText("TEST$index").performClick()
             compose.onNodeWithText("Quick Trade Entry").assertIsDisplayed()
-            compose.onNodeWithText("NATIVE$index").performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(if (index == 0) "12345" else "NATIVE$index").performScrollTo().assertIsDisplayed()
             compose.runOnIdle {
                 check(model.movementTicket == model.movementCache[source]!!.first().instrument())
                 model.movementTicket = null
             }
         }
+    }
+
+    @Test fun unknownMovementSurvivesDirectionAndExpansion() {
+        val model = ChaseModel(ApplicationProvider.getApplicationContext<Application>())
+        seed(model,"customer",Customer("fixture",null,"gold",true,false,false,false))
+        val now = Instant.now()
+        movementProviders.forEach { model.movementRetry[it] = Long.MAX_VALUE }
+        val rows = (10..21).map {
+            ScanRow("SYM$it", 1.0, now, now.plusSeconds(180), true, "informational",
+                null,null,null,null,null,null,provider="kraken",product="spot")
+        }
+        model.movementCache["kraken"] = rows
+        compose.setContent { ChaseTheme { DiscoverOpportunities(model) {} } }
+        compose.onNodeWithText("Short").performClick()
+        compose.onNodeWithText("SYM10").assertIsDisplayed()
+        compose.onNodeWithText("Movement unavailable").assertIsDisplayed()
+        val strip = compose.onNode(hasScrollToIndexAction() and hasAnyChild(hasText("—")))
+        strip.performScrollToIndex(10)
+        compose.onNodeWithText("View All (12)").performScrollTo().performClick()
+        strip.performScrollToIndex(11)
+        compose.onNodeWithText("SYM21").performScrollTo().assertIsDisplayed()
+        compose.runOnIdle { model.movementCache["kraken"] = rows.map { it.copy(price=2.0) } }
+        compose.onNodeWithText("SYM21").assertIsDisplayed().performClick()
+        compose.runOnIdle { check(model.movementTicket == rows.last().instrument()) }
     }
 }

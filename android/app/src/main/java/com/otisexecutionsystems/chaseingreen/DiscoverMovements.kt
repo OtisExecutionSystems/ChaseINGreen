@@ -26,7 +26,7 @@ internal fun ScanRow.reference() = when {
 }
 
 internal fun ScanRow.percentLabel(): String {
-    val value = momentum ?: return "—"
+    val value = momentum?.takeIf { it.isFinite() } ?: return "—"
     if (value == 0.0) return "0.00%"
     val sign = if (value > 0) "+" else "−"
     val magnitude = kotlin.math.abs(value)
@@ -48,4 +48,64 @@ internal fun ScanRow.category() = when (asset) {
 
 internal fun movementRows(rows: List<ScanRow>, now: Instant) = rows.filter {
     it.current(now) && it.price.isFinite() && it.price > 0 && !it.provider.isNullOrBlank()
+}
+
+internal enum class DiscoverSort { Movement, Volume, Price, Ticker }
+
+internal fun sortedGroups(rows: List<ScanRow>, sort: DiscoverSort): Map<Movement?, List<ScanRow>> {
+    val groups = rows.groupByTo(linkedMapOf()) { it.movement() }
+    groups.forEach { (group, values) ->
+        values.sortWith { a, b ->
+            val primary = when (sort) {
+                DiscoverSort.Movement -> when (group) {
+                    Movement.UP -> b.momentum!!.compareTo(a.momentum!!)
+                    Movement.DOWN -> a.momentum!!.compareTo(b.momentum!!)
+                    else -> 0
+                }
+                DiscoverSort.Volume -> compareValues(b.volume, a.volume)
+                DiscoverSort.Price -> b.price.compareTo(a.price)
+                DiscoverSort.Ticker -> 0
+            }
+            if (primary != 0) primary else {
+                val ticker = a.symbol.compareTo(b.symbol, ignoreCase = true)
+                if (ticker != 0) ticker else a.identity.compareTo(b.identity)
+            }
+        }
+    }
+    return groups
+}
+
+internal fun tickerMatch(query: String, symbol: String, native: String) =
+    query.isEmpty() || symbol.contains(query, true) || (native != symbol && native.contains(query, true))
+
+// Continuous spot only. Never bridge a session boundary by guessing exchange hours.
+// Keep the previous authorized midpoint for at most the server's 300-second comparison window.
+internal class SpotReferences {
+    private var previous = emptyMap<String, ScanRow>()
+
+    fun apply(catalog: MovementCatalog, now: Instant): List<ScanRow> {
+        val next = mutableMapOf<String, ScanRow>()
+        fun prior(item: MovementInstrument) = previous[item.identity]?.takeIf {
+            it.instrument() == item && it.observed <= now && it.observed.plusSeconds(300) >= now
+        }
+        catalog.unpriced.forEach { item -> prior(item)?.let { next[item.identity] = it } }
+        val result = catalog.prices.map { row ->
+            if (row.provider != "robinhood" || row.product != "spot" || !row.midpoint ||
+                row.movementAccount == null || row.movementConnection == null || !row.current(now)) return@map row
+            val old = prior(row.instrument())?.takeIf { it.receiptOnly == row.receiptOnly }
+            val updated = when {
+                row.momentum != null || old == null -> row
+                old.observed == row.observed && old.price == row.price ->
+                    row.copy(momentum = old.momentum, basis = old.basis)
+                old.observed < row.observed -> row.copy(
+                    momentum = ((row.price / old.price - 1) * 100).takeIf { it.isFinite() },
+                    basis = "previous_observation")
+                else -> row
+            }
+            next[row.identity] = if (old != null && old.observed > row.observed) old else updated
+            updated
+        }
+        previous = next
+        return result
+    }
 }

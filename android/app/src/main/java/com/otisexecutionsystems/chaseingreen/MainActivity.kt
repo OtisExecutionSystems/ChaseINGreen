@@ -879,10 +879,13 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
     var discoveryError by mutableStateOf<String?>(null)
         private set
 
+    var movementArrival by mutableStateOf(Instant.EPOCH)
+        private set
     val movementCache = mutableStateMapOf<String, List<ScanRow>>()
     val movementLoading = mutableStateMapOf<String, Boolean>()
     val movementRetry = mutableMapOf<String, Long>()
     private var movementScope = Job()
+    private var spotReferences = SpotReferences()
     val unpricedCache = mutableStateMapOf<String, Pair<Instant, List<MovementInstrument>>>()
     var movementTicket by mutableStateOf<MovementInstrument?>(null)
 
@@ -920,7 +923,8 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                             catch (_: Exception) { emptyMap() }
                         }
                     }
-                    due.forEach { source -> launch providerRead@{
+                    // Start public snapshots before the slower owner-bound reads.
+                    due.sortedBy { it !in listOf("kraken", "crypto_com", "coinbase") }.forEach { source -> launch providerRead@{
                         val start = elapsed()
                         try {
                             val catalog = try {
@@ -936,9 +940,10 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                             if (session !== movementScope || customer?.userId != owner ||
                                 !ChaseAccessPolicy.discovery(customer)) return@providerRead
                             val now = Instant.now()
-                            val rows = catalog.prices
+                            val rows = if (source == "robinhood") spotReferences.apply(catalog, now) else catalog.prices
                             unpricedCache[source] = now.plusSeconds(30) to catalog.unpriced
                             movementCache[source] = rows
+                            movementArrival = now
                             movementRetry[source] = elapsed() + if (rows.isEmpty()) 15000L else 10000L
                             if (BuildConfig.DISCOVER_ACCEPTANCE) android.util.Log.i("CigDiscoverQA",
                                 "provider=$source catalog=${rows.size + catalog.unpriced.size} current=${rows.size} " +
@@ -950,6 +955,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                         catch (error: Exception) {
                             if (session === movementScope) {
                                 if (error is AccessDenied) {
+                                    if (source == "robinhood") spotReferences = SpotReferences()
                                     movementCache.remove(source)
                                     unpricedCache.remove(source)
                                 }
@@ -978,6 +984,8 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         movementScope = Job()
         movementTicket = null
         unpricedCache.clear()
+        spotReferences = SpotReferences()
+        movementArrival = Instant.EPOCH
         movementCache.clear()
         movementRetry.clear()
         movementLoading.clear()
@@ -2371,16 +2379,31 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
     val sources = remember(provider) { movementProviders.filter { provider == "All" || marketSource(it) == provider } }
     val loading = sources.any { model.movementLoading[it] == true }
     val live by remember(owner, sources) { derivedStateOf {
-        movementRows(sources.flatMap { model.movementCache[it].orEmpty() }, now)
+        // A fresh receipt can post between timer ticks. Render it immediately.
+        movementRows(sources.flatMap { model.movementCache[it].orEmpty() }, maxOf(now, model.movementArrival))
     } }
-    val unpriced by remember(owner, sources, side) { derivedStateOf {
-        if (side != "Both") emptyList() else sources.flatMap {
+    val listings by remember(owner, sources) { derivedStateOf {
+        sources.flatMap {
             val catalog = model.unpricedCache[it]?.takeIf { cached -> now < cached.first }
             if (catalog == null) emptyList() else catalog.second +
                 model.movementCache[it].orEmpty().filter { row -> row.expires <= now }.map { row -> row.instrument() }
         }
     } }
-    val groups = remember(live, side) { live.filter { it.matchesSide(side) }.groupBy { it.movement() } }
+    var sort by androidx.compose.runtime.saveable.rememberSaveable(owner) { mutableStateOf(DiscoverSort.Movement) }
+    var search by androidx.compose.runtime.saveable.rememberSaveable(owner) { mutableStateOf("") }
+    val query = search.trim()
+    val ordered = remember(live, sort) { sortedGroups(live, sort) }
+    val groups = remember(ordered, query) {
+        if (query.isEmpty()) ordered else ordered.mapValues { (_, rows) ->
+            rows.filter { tickerMatch(query, it.symbol, it.native) }
+        }
+    }
+    val alphabetical = remember(listings) {
+        listings.sortedWith(compareBy<MovementInstrument, String>(String.CASE_INSENSITIVE_ORDER) { it.symbol }.thenBy { it.identity })
+    }
+    val unpriced = remember(alphabetical, query) {
+        if (query.isEmpty()) alphabetical else alphabetical.filter { tickerMatch(query, it.symbol, it.native) }
+    }
     fun trade(row: ScanRow) {
         if (row.current(Instant.now()) && row in model.movementCache[row.provider].orEmpty() &&
             ChaseAccessPolicy.discovery(model.customer)) {
@@ -2390,14 +2413,18 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
     }
     var opened by remember(owner) { mutableStateOf(model.discoverOpened.takeIf { it > 0L } ?: elapsed()) }
     var event by remember(owner) { mutableStateOf("discover_first_movement") }
-    var measured by remember(owner, provider, side) { mutableStateOf(false) }
-    val record = remember(owner, provider, side) { {
-        if (!measured) {
-            measured = true
-            metric(event, opened)
+    val timing = remember(owner, provider, side, sort, query) { BooleanArray(2) }
+    val record: (Boolean) -> Unit = { movement ->
+        if (!timing[0]) {
+            timing[0] = true
+            metric(if (event == "discover_first_movement") "discover_first_price" else event, opened)
             model.discoverOpened = 0L
         }
-    } }
+        if (movement && !timing[1] && event == "discover_first_movement") {
+            timing[1] = true
+            metric(event, opened)
+        }
+    }
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         item {
             if (BuildConfig.DISCOVER_ACCEPTANCE) {
@@ -2412,11 +2439,24 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                     }
                 })
             }
-            DiscoverPicker("Exchange", provider, providers) {
-                opened = elapsed()
-                event = "discover_exchange"
-                provider = it
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                DiscoverPicker("Exchange", provider, providers) {
+                    opened = elapsed()
+                    event = "discover_exchange"
+                    provider = it
+                }
+                DiscoverPicker("Sort", sort.name, DiscoverSort.entries.map { it.name }) {
+                    opened = elapsed()
+                    event = "discover_sort"
+                    sort = DiscoverSort.valueOf(it)
+                }
             }
+            OutlinedTextField(search, {
+                opened = elapsed()
+                event = "discover_search"
+                search = it.take(128)
+            }, label = { Text("Search ticker") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done), modifier = Modifier.fillMaxWidth())
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Long", "Short", "Both").forEach { value ->
                     FilterChip(selected = side == value, onClick = {
@@ -2426,12 +2466,15 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                     }, label = { Text(value) })
                 }
             }
+            if (query.isNotEmpty() && !loading && unpriced.isEmpty() && groups.values.all { it.isEmpty() })
+                Text("No matching ticker", color = Color.LightGray)
             if (loading && live.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
             if (!loading && live.isEmpty()) Text("No current prices available.", color = Color.LightGray)
         }
         Movement.entries.forEach { group ->
             if (side == "Long" && group != Movement.UP || side == "Short" && group != Movement.DOWN) return@forEach
             val rows = groups[group].orEmpty()
+            if (rows.isEmpty() && (!groups[null].isNullOrEmpty() || unpriced.isNotEmpty())) return@forEach
             val tint = when (group) {
                 Movement.UP -> Success
                 Movement.FLAT -> Color.LightGray
@@ -2441,27 +2484,26 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                 Text(group.arrow + "  " + group.title, color = tint, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 if (rows.isEmpty()) Text(if (loading) "…" else "No movements", color = Color.LightGray,
                     modifier = Modifier.padding(vertical = 8.dp))
-                else key(provider) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
-                        items(rows, key = { it.identity }) { row ->
-                            MovementTile(row, tint, { trade(row) }, if (measured) null else record)
-                        }
+                else key(provider, query, sort) {
+                    DiscoverStrip(rows, { it.identity }) { row ->
+                        MovementTile(row, tint, { trade(row) }) { record(true) }
                     }
                 }
             }
         }
-        if (!groups[null].isNullOrEmpty()) item {
-            Text("Price only", color = SoftGold)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(groups[null].orEmpty(), key = { it.identity }) { row ->
-                    MovementTile(row, SoftGold, { trade(row) }, if (measured) null else record)
+        val unknown = groups[null].orEmpty()
+        if (unknown.isNotEmpty()) item(key = "unknown") {
+            Text("Movement unavailable", color = SoftGold)
+            key(provider, query, sort) {
+                DiscoverStrip(unknown, { it.identity }) { row ->
+                    MovementTile(row, SoftGold, { trade(row) }) { record(false) }
                 }
             }
         }
-        if (unpriced.isNotEmpty()) item {
+        if (unpriced.isNotEmpty()) item(key = "unpriced") {
             Text("Price unavailable", color = Color.LightGray)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(unpriced, key = { it.identity }) { listing ->
+            key(provider, query, sort) {
+                DiscoverStrip(unpriced, { it.identity }) { listing ->
                     TextButton(onClick = {
                         val cached = model.unpricedCache[listing.provider]
                         val expired = model.movementCache[listing.provider].orEmpty().any {
@@ -2472,12 +2514,23 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                             model.movementTicket = listing
                             navigate(ChaseDestination.NEW_TRADE)
                         }
-                    }) { Text("${listing.symbol} · ${marketSource(listing.provider)} · ${listing.product}") }
+                    }) { Text("${listing.symbol} · — · ${marketSource(listing.provider)} · ${listing.product}") }
                 }
             }
         }
         if (!loading && live.isEmpty()) item {
             TextButton(onClick = { model.loadMovements(sources.singleOrNull(), force = true) }) { Text("Refresh") }
+        }
+    }
+}
+
+@Composable
+private fun <T> DiscoverStrip(rows: List<T>, identity: (T) -> String, tile: @Composable (T) -> Unit) {
+    var expanded by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(vertical = 4.dp)) {
+        items(if (expanded) rows else rows.take(10), key = identity) { tile(it) }
+        if (!expanded && rows.size > 10) item {
+            TextButton(onClick = { expanded = true }) { Text("View All (${rows.size})") }
         }
     }
 }
@@ -2503,7 +2556,7 @@ private fun MovementTile(row: ScanRow, tint: Color, open: () -> Unit, firstDraw:
         Text(row.symbol, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 17.sp)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(if (row.midpoint) "Mid $price" else price, color = SoftGold)
-            if (row.movement() != null) Text(percent, color = tint, fontWeight = FontWeight.Bold)
+            Text(percent, color = tint, fontWeight = FontWeight.Bold)
         }
         Text(listOfNotNull(marketSource(row.provider), row.product, timing).joinToString(" · "), color = Color.LightGray, fontSize = 12.sp)
         if (row.movement() != null) Text(row.reference(), color = Color.LightGray, fontSize = 12.sp)
