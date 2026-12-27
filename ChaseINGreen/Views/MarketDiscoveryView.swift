@@ -5,7 +5,11 @@ import SwiftUI
     @Published private(set) var failed = Set<DiscoverSource>()
     @Published private(set) var source = DiscoverSource.kraken
     @Published private(set) var direction = "Both"
-    var visible = false
+    // Interrupt only idle waits. Never cancel or duplicate a broker read on selection.
+    private var idle = [DiscoverSource: Task<Void, Never>]()
+    var visible = false {
+        didSet { if visible && !oldValue { idle[source]?.cancel() } }
+    }
     private(set) var owner: UInt64?
     private var denied = false
     func clear() {
@@ -31,7 +35,13 @@ import SwiftUI
         direction = value
     }
     private var selectedByUser = false
-    func select(_ value: DiscoverSource) { measure("exchange"); selectedByUser = true; source = value }
+    func select(_ value: DiscoverSource) {
+        selectedByUser = true
+        guard value != source else { return }
+        measure("exchange")
+        source = value
+        if visible { idle[value]?.cancel() }
+    }
 
     func run(token: String, generation: UInt64, active: Bool, publicOnly: Bool) async {
         let auth = AuthSessionCoordinator.shared
@@ -111,11 +121,20 @@ import SwiftUI
             }
             // Wake promptly when a user selects a broker with foreground-only reads.
             let seconds = provider == .aqua_perps ? 120 : provider.isPublicMarket ? 8 : foreground ? 10 : 60
-            for _ in 0..<seconds {
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
-                if !foreground && visible && source == provider && !provider.isPublicMarket { break }
-                if foreground && (!visible || source != provider) && !provider.isPublicMarket { break }
+            guard !Task.isCancelled, auth.isCurrentSession(generation) else { return }
+            if provider.isPublicMarket || provider == .aqua_perps {
+                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                continue
             }
+            if !foreground && visible && source == provider { continue }
+            let wait = Task<Void, Never> { try? await Task.sleep(for: .seconds(seconds)) }
+            idle[provider] = wait
+            await withTaskCancellationHandler {
+                await wait.value
+            } onCancel: {
+                wait.cancel()
+            }
+            if idle[provider] == wait { idle[provider] = nil }
         }
     }
 
