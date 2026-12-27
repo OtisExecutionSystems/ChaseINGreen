@@ -11,6 +11,9 @@ struct ContentView: View {
     private static let auth0APIAudience =
         "https://myapi.ChaseINGreen.com"
 
+    #if DEBUG
+    @State private var checkReadOnlyWorkspace = false
+    #endif
     @State private var isLoggedIn = false
     @State private var accessToken: String?
     @State private var path = NavigationPath()
@@ -153,6 +156,15 @@ struct ContentView: View {
                     }
                 }
             }
+            #if DEBUG
+            .navigationDestination(isPresented: $checkReadOnlyWorkspace) {
+                if let token = accessToken, isLoggedIn, isRuntimeEntered, canOpenTradingWorkspace,
+                   AuthSessionCoordinator.shared.capabilityProfile?.isAdmin == true,
+                   AuthSessionCoordinator.shared.capabilityProfile?.isBanned == false {
+                    AdminAutoTraderView(accessToken: token)
+                }
+            }
+            #endif
             .navigationDestination(
                 for: TradeNotificationRoute.self
             ) { route in
@@ -537,6 +549,12 @@ struct ContentView: View {
                 )
 
             case .failure:
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--verify-kraken-reads") {
+                    print("[Navigation] count=99 included=0 elapsedMs=0")
+                    fflush(nil)
+                }
+                #endif
                 DispatchQueue.main.async {
                     isCheckingAccess = false
                     authMessage = nil
@@ -710,6 +728,18 @@ struct ContentView: View {
                     )
                     authMessage = "Logged in through OES Secure Access."
                     routePendingTradeAlertIfPossible()
+                    #if DEBUG
+                    // Explicit development launch destination, only after server
+                    // validation. Cached and offline restore never enter here.
+                    if ProcessInfo.processInfo.arguments.contains("--verify-kraken-reads"),
+                       user.isAdmin, !user.isBanned, canOpenTradingWorkspace, path.isEmpty,
+                       AuthSessionCoordinator.shared.capabilityProfile?.isAdmin == true {
+                        enterRuntime()
+                        checkReadOnlyWorkspace = true
+                        print("[Navigation] count=99 included=1 elapsedMs=0")
+                        fflush(nil)
+                    }
+                    #endif
                 }
 
                 print("✅ Login and access check succeeded")

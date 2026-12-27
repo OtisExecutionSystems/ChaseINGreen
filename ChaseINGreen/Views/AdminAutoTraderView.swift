@@ -46,7 +46,9 @@ struct AdminAutoTraderView: View {
                     Button(readingOrders ? "Reading orders…" : "Read open orders and history") { Task { await readHistory() } }
                         .disabled(verifying || syncing || readingOrders)
                     if let brokerNotice { Text(brokerNotice).font(.caption).foregroundStyle(.orange) }
-                    if !evidence.isEmpty { Text(evidence.joined(separator: "\n\n")).font(.caption).privacySensitive() }
+                    ForEach(evidence, id: \.self) { account in
+                        Text(account).font(.caption).fixedSize(horizontal: false, vertical: true).privacySensitive()
+                    }
                     if !history.isEmpty { Text(history.joined(separator: "\n")).font(.caption).privacySensitive() }
                     ForEach(checks.indices, id: \.self) { Text(checks[$0]).font(.caption) }
                 }
@@ -68,6 +70,7 @@ struct AdminAutoTraderView: View {
                         NavigationLink("All brokers & connection management") { AdminBrokerCenterView(accessToken: accessToken) }
                     }
                     Section("Watching now") {
+                        if s.feed.available == false { Text(s.feed.note).font(.caption).foregroundStyle(.orange) }
                         LabeledContent("Last recorded decision", value: s.last_decision.map { AdminNavigationPresentation.time($0) } ?? "Unavailable")
                         let enabled = s.watch.filter(\.enabled)
                         let active = enabled.filter { ["LIVE", "FRESH", "SUCCESS", "OBSERVING"].contains(OperationsPresentation.permittedStatus($0.status, snapshotTime: s.generated_at, now: timeline.date)) }
@@ -100,6 +103,11 @@ struct AdminAutoTraderView: View {
                     if ProcessInfo.processInfo.systemUptime >= Self.nextCheck[AuthSessionCoordinator.shared.sessionGeneration,default: 0] { await verify() }
                     await refreshBroker()
                     await initial
+                    #if DEBUG
+                    if ProcessInfo.processInfo.arguments.contains("--verify-kraken-reads"), !Task.isCancelled, scenePhase == .active {
+                        await readHistory()
+                    }
+                    #endif
                     while !Task.isCancelled {
                         do { try await Task.sleep(for: .seconds(30)) } catch { return }
                         if visible { await load() }
@@ -130,6 +138,11 @@ struct AdminAutoTraderView: View {
                 let result = try? await APIService.shared.readKrakenOrders(link, generation: generation)
                 guard session.isCurrentSession(generation), !Task.isCancelled else { return }
                 guard let result else { history.append(link.connectionName + " · Order read unavailable"); continue }
+                #if DEBUG
+                let complete = ["working","closed","fills"].filter { ["RETURNED","FIRST_PAGE"].contains(result.sections[$0] ?? "") }
+                print("[Navigation] count=97 included=\(complete.count) priced=\(result.records.filter { $0.section == "working" }.count) excluded=\(result.records.filter { $0.section == "closed" }.count) unpriced=\(result.records.filter { $0.section == "fills" }.count) elapsedMs=\((ProcessInfo.processInfo.systemUptime-now)*1000)")
+                fflush(nil)
+                #endif
                 history.append(link.connectionName + " · " + result.received_at)
                 for key in ["working","closed","fills"] {
                     let status = result.sections[key] ?? "Unavailable"
@@ -167,6 +180,10 @@ struct AdminAutoTraderView: View {
             guard session.isCurrentSession(generation), !Task.isCancelled else { return }
             evidence = records.map { ($0.displayName ?? $0.connectionName) + " · " + (results[$0.id] ?? "Unverified") }
             if let pairs = try? await api.fetchKrakenInstruments(accessToken: token), pairs.success, pairs.provider.lowercased() == "kraken", session.isCurrentSession(generation) {
+                #if DEBUG
+                print("[Navigation] count=98 included=\(pairs.instruments.count) elapsedMs=\((ProcessInfo.processInfo.systemUptime-now)*1000)")
+                fflush(nil)
+                #endif
                 evidence.append("Kraken · \(pairs.instruments.count) instruments · \(pairs.freshness)")
             }
         } catch {

@@ -1404,7 +1404,7 @@ extension APIService {
                     let open_orders_readable, closed_history_readable, ledger_readable: Bool
                 }
                 struct Funds: Decodable {
-                    struct Asset: Decodable { let asset, total, available, reserved: String }
+                    struct Asset: Decodable, Equatable { let asset, total, available, reserved: String }
                     let observed_at: String
                     let assets: [Asset]
                 }
@@ -1442,10 +1442,33 @@ extension APIService {
                 lines.append("Read access · open orders \(rights.open_orders_readable ? "yes" : "no") · history \(rights.closed_history_readable ? "yes" : "no") · ledger \(rights.ledger_readable ? "yes" : "no")")
                 lines.append("Key permissions · balances \(rights.balances_readable ? "yes" : "no") · place \(rights.trading_modification_permitted ? "yes" : "no") · cancel \(rights.cancel_permitted ? "yes" : "no")")
             }
-            if link.bindingVerified != false, row.state == "VERIFIED", row.same_key.isEmpty, row.same_account.isEmpty,
+            let legacyOnly = row.same_key.allSatisfy { peer in
+                links.contains { $0.connection_id == peer && $0.state == "BINDING_UNVERIFIED" }
+            }
+            if link.bindingVerified == true, row.state == "VERIFIED", legacyOnly, row.same_account.isEmpty,
                let live = row.independent ? row.live_balance : row.observation_only {
                 lines.append(row.independent ? "Distinct account" : "Observation only · separate capital unconfirmed")
                 lines.append("Kraken read \(live.observed_at)")
+                #if DEBUG
+                if ProcessInfo.processInfo.arguments.contains("--verify-kraken-reads") {
+                    struct SecondRead: Decodable {
+                        let success: Bool
+                        let connection: KrakenConnectionSummary
+                        let live_balance: Result.Link.Funds?
+                    }
+                    let raw = try? await sendRequest(path: "/crypto-brokers/kraken/connections/\(row.connection_id)/execution-capabilities",
+                        method: "POST", accessToken: token, label: "Compare Kraken spot balances",
+                        allowsAuthRefresh: false, expectedAuthGeneration: generation)
+                    if let raw, let check = try? JSONDecoder().decode(SecondRead.self, from: raw),
+                       check.success, check.connection.selectable, check.connection.ownershipType == row.scope,
+                       UUID(uuidString: check.connection.connectionId) == row.connection_id,
+                       let second = check.live_balance, second.observed_at != live.observed_at {
+                        let equal = second.assets.sorted { $0.asset < $1.asset } == live.assets.sorted { $0.asset < $1.asset }
+                        print("[Navigation] count=96 included=\(live.assets.count) priced=\(equal ? 1 : 0) excluded=\(second.assets.count) elapsedMs=\((ProcessInfo.processInfo.systemUptime-start)*1000)")
+                        fflush(nil)
+                    }
+                }
+                #endif
                 for asset in live.assets {
                     lines.append("\(asset.asset) · total \(asset.total) · available \(asset.available) · reserved \(asset.reserved)")
                 }

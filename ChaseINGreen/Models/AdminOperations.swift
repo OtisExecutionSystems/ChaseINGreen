@@ -83,6 +83,7 @@ struct OperationsEvent: Decodable, Identifiable {
     let plan: OperationsPlan?
 }
 struct OperationsFeed: Decodable {
+    var available: Bool? = nil
     let events: [OperationsEvent]
     let next_cursor: String?
     let note: String
