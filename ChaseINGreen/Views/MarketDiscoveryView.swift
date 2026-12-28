@@ -207,6 +207,15 @@ struct MarketDiscoveryView: View {
     @ObservedObject var feed: DiscoverFeed
     @ObservedObject private var session = AuthSessionCoordinator.shared
     @State private var expanded = Set<Int>()
+    #if os(iOS)
+    @FocusState private var searching: Bool
+    @State private var fieldBounds = CGRect.zero
+    #endif
+    private func dismissSearch() {
+        #if os(iOS)
+        searching = false
+        #endif
+    }
     private var controls: String {
         [feed.source?.rawValue ?? "All", feed.search, feed.order.rawValue, feed.direction].joined(separator: "|")
     }
@@ -244,8 +253,14 @@ struct MarketDiscoveryView: View {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("Search ticker", text: $feed.search)
                         .autocorrectionDisabled().textFieldStyle(.plain).accessibilityIdentifier("discover-search")
+                        #if os(iOS)
+                        .focused($searching)
+                        .submitLabel(.search)
+                        .onSubmit { dismissSearch() }
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("discoverContent")) } action: { fieldBounds = $0 }
+                        #endif
                     if !feed.search.isEmpty {
-                        Button { feed.search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        Button { dismissSearch(); feed.search = "" } label: { Image(systemName: "xmark.circle.fill") }
                             .buttonStyle(.plain).accessibilityLabel("Clear search")
                     }
                 }.padding(10).background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
@@ -263,6 +278,17 @@ struct MarketDiscoveryView: View {
                     }.padding(.vertical, 4)
                 }.id([feed.source?.rawValue ?? "All", feed.search, feed.order.rawValue])
             }
+            #if os(iOS)
+            .coordinateSpace(name: "discoverContent")
+            .contentShape(Rectangle())
+            .simultaneousGesture(SpatialTapGesture(coordinateSpace: .named("discoverContent")).onEnded { tap in
+                if searching && !fieldBounds.contains(tap.location) { dismissSearch() }
+            })
+            .onChange(of: feed.search) { _, text in if text.isEmpty { dismissSearch() } }
+            .onChange(of: feed.source) { _, _ in dismissSearch() }
+            .onChange(of: feed.order) { _, _ in dismissSearch() }
+            .onChange(of: feed.direction) { _, _ in dismissSearch() }
+            #endif
             .onChange(of: controls) { _, _ in expanded.removeAll() }
             .padding(.horizontal)
             .navigationDestination(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })) {
@@ -272,6 +298,7 @@ struct MarketDiscoveryView: View {
             .padding(.top, 12)
             .onAppear { feed.visible = true }
             .onDisappear {
+                dismissSearch()
                 feed.visible = false
                 #if DEBUG
                 feed.started = nil
@@ -309,6 +336,7 @@ struct MarketDiscoveryView: View {
                     LazyHStack(spacing: 8) {
                         ForEach(items) { item in
                             Button {
+                                dismissSearch()
                                 guard session.capabilityProfile?.canUseMarketDiscovery == true,
                                       feed.owner == session.sessionGeneration,
                                       let source = DiscoverSource(rawValue: item.quote.provider),
