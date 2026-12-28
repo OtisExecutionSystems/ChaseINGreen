@@ -113,10 +113,12 @@ extension APIService {
                 struct Group: Decodable {
                     let provider: String
                     let up, down, neutral, receipt_only: Int
+                    let account_eligible: Int?
                 }
                 let action: String
                 let execution_authorized, training_eligible: Bool
                 let groups: [Group]
+                let identity_match: Bool?
             }
             let ledger_unavailable, market_unavailable: String?
             let market_evidence: Evidence?
@@ -133,6 +135,9 @@ extension APIService {
             guard let evidence = read.market_evidence else { throw URLError(.cannotParseResponse) }
             guard evidence.action == "NO_TRADE", !evidence.execution_authorized,
                   !evidence.training_eligible else { throw URLError(.badServerResponse) }
+            let matched = evidence.identity_match == true
+            let eligible = evidence.groups.reduce(0) { $0 + ($1.account_eligible ?? 0) }
+            print("[Navigation] count=79 included=\(matched ? 1 : 0) priced=\(eligible) elapsedMs=0")
             for (index, source) in DiscoverSource.providers.enumerated() {
                 let groups = evidence.groups.filter { $0.provider == source.rawValue }
                 let count = groups.reduce(0) { $0 + $1.up + $1.down + $1.neutral }

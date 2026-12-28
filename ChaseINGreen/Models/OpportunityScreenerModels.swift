@@ -657,9 +657,34 @@ struct MovementSnapshot: Sendable {
         var delivery, basis: String?
         var volume, received, volumeReceived: Double?
         var volumeUnit, volumeWindow: String?
+        var availability, base: String?
+        var eligibilityExpires: Double?
+        var accountEligible, limitOnly, postOnly, cancelOnly, tradableFlag: Bool?
+
+        var restricted: Bool {
+            availability == "restricted" || accountEligible == false || cancelOnly == true || tradableFlag == false
+        }
+        func eligible(at now: Double) -> Bool {
+            !restricted && availability == "account_eligible" && accountEligible == true &&
+                accountId != nil && connectionId != nil && (eligibilityExpires ?? 0) > now
+        }
+        func listingLabel(at now: Double) -> String {
+            if restricted { return "Unavailable" }
+            if eligible(at: now) { return "Eligible" }
+            if limitOnly == true { return "Market only · Limit only" }
+            if postOnly == true { return "Market only · Post only" }
+            return "Market only"
+        }
 
         enum CodingKeys: String, CodingKey {
             case native, symbol, currency, product, provider, price, observed, expires, delivery, basis, volume, received
+            case availability, base
+            case eligibilityExpires = "eligibility_expires"
+            case accountEligible = "account_eligible"
+            case limitOnly = "limit_only"
+            case postOnly = "post_only"
+            case cancelOnly = "cancel_only"
+            case tradableFlag = "tradable_flag"
             case volumeUnit = "volume_unit"
             case volumeWindow = "volume_window"
             case volumeReceived = "volume_received"
@@ -696,7 +721,7 @@ struct MovementSnapshot: Sendable {
             id = quote.provider + ":" + quote.product + ":" + quote.native
             tickerKey = WorkstationInstrumentSearch.key(quote.symbol)
             nativeKey = WorkstationInstrumentSearch.key(quote.native)
-            baseKey = Self.base(quote.symbol, currency: quote.currency)
+            baseKey = quote.base.map { WorkstationInstrumentSearch.key($0) } ?? Self.base(quote.symbol, currency: quote.currency)
             nativeBase = Self.base(quote.native, currency: quote.currency)
         }
         private static func base(_ value: String, currency: String) -> String {

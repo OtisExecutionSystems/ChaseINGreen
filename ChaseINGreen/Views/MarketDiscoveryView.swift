@@ -135,6 +135,10 @@ import SwiftUI
                     ($0.quote.expires ?? 0) > now && $0.quote.delivery != "historical"
                 }
                 let code = 10 + (DiscoverSource.providers.firstIndex(of: provider) ?? 7)
+                let eligible = rows.filter { $0.quote.eligible(at: now) }.count
+                let restricted = rows.filter { $0.quote.restricted }.count
+                let classified = rows.filter { $0.quote.availability != nil }.count
+                print("[Navigation] count=\(code+60) included=\(eligible) priced=\(classified) excluded=\(restricted) unpriced=\(rows.count-eligible-restricted) elapsedMs=0")
                 print("[Navigation] count=\(code+20) included=\(usable.count) priced=\(usable.filter { $0.quote.changePct != nil }.count) excluded=\(usable.filter { $0.quote.observed == nil }.count) elapsedMs=\((tick-began)*1000)")
                 print("[Navigation] count=\(code) included=\(rows.count) priced=\(priced) excluded=\(current) unpriced=\(rows.count-changed) elapsedMs=\((tick-began)*1000)")
                 let volumes = rows.filter { ($0.quote.volume ?? -1) >= 0 && $0.quote.volumeUnit != nil && $0.quote.volumeWindow != nil }.count
@@ -336,7 +340,11 @@ struct MarketDiscoveryView: View {
                       item.quote.delivery != "historical", expiry > now.timeIntervalSince1970 else { return nil }
                 return Date(timeIntervalSince1970: expiry)
             })
-            TimelineView(.explicit([now] + deadlines.sorted())) { clock in
+            let accessDeadlines = items.compactMap { item -> Date? in
+                guard let expiry = item.quote.eligibilityExpires, expiry > now.timeIntervalSince1970 else { return nil }
+                return Date(timeIntervalSince1970: expiry)
+            }
+            TimelineView(.explicit([now] + deadlines.union(accessDeadlines).sorted())) { clock in
                 ScrollView(.horizontal) {
                     LazyHStack(spacing: 8) {
                         ForEach(items) { item in
@@ -348,13 +356,13 @@ struct MarketDiscoveryView: View {
                                       let latest = feed.snapshots[source] else { return }
                                 selected = [latest.up, latest.flat, latest.down, latest.unknown].lazy
                                     .compactMap { group in group.first {
-                                        $0.id == item.id && $0.quote.symbol == item.quote.symbol &&
+                                        !$0.quote.restricted && $0.id == item.id && $0.quote.symbol == item.quote.symbol &&
                                         $0.quote.currency == item.quote.currency && $0.quote.accountId == item.quote.accountId &&
                                         $0.quote.connectionId == item.quote.connectionId
                                     } }.first
                             } label: {
                                 DiscoverTile(item: item, tint: tint, volume: feed.order == .volume, clock: clock.date)
-                            }.buttonStyle(.plain).accessibilityIdentifier("discover-" + item.id)
+                            }.buttonStyle(.plain).disabled(item.quote.restricted).accessibilityIdentifier("discover-" + item.id)
                         }
                     }.padding(.bottom, 6)
                 }
@@ -381,7 +389,7 @@ struct MarketDiscoveryView: View {
             TradingWorkspaceView(accessToken: accessToken, symbol: q.symbol, broker: q.provider,
                 accountKey: exact?.id.uuidString,
                 instrumentContext: BrokerInstrumentContext(provider: q.provider, connectionID: exact?.brokerConnectionId,
-                    providerPair: q.native, canonicalSymbol: q.symbol, canonicalAsset: nil, displayName: q.native,
+                    providerPair: q.native, canonicalSymbol: q.symbol, canonicalAsset: q.base, displayName: q.native,
                     accountID: exact?.id.uuidString, product: q.product, quoteCurrency: q.currency), followsTradeAlerts: false)
         }
     }
@@ -462,7 +470,7 @@ private struct DiscoverTile: View {
                 }
             }.monospacedDigit()
             HStack(spacing: 4) {
-                Text(venue + " · " + q.product)
+                Text(venue + " · " + q.product + " · " + q.listingLabel(at: max(Date(), clock).timeIntervalSince1970)).lineLimit(1).minimumScaleFactor(0.72)
                 if q.price != nil, let note = item.freshness(max(Date(), clock)) {
                     if note == "Time unknown" {
                         Image(systemName: "clock.badge.questionmark").accessibilityLabel("Trade time unknown")
