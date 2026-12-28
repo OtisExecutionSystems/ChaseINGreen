@@ -30,8 +30,7 @@ internal object OfficialOrderReview {
             "modeled loss ${evidence.modeledLoss} · margin ${evidence.requiredMargin}"
     }
 
-    fun blockers(draft: OfficialOrderDraft, evidence: OfficialTicketEvidence?, admin: Boolean,
-                 nowEpochMs: Long): List<String> {
+    fun inputErrors(draft: OfficialOrderDraft, admin: Boolean): List<String> {
         val errors = mutableListOf<String>()
         if (!admin) errors += "Owner administration required"
         if (draft.accountId?.let { runCatching { UUID.fromString(it) }.isSuccess } != true ||
@@ -48,6 +47,12 @@ internal object OfficialOrderReview {
             draft.maxLoss == null || !draft.maxLoss.isFinite() || draft.maxLoss <= 0 ||
             draft.maxMargin == null || !draft.maxMargin.isFinite() || draft.maxMargin <= 0)
             errors += "Explicit confirmation tolerances required"
+        return errors
+    }
+
+    fun blockers(draft: OfficialOrderDraft, evidence: OfficialTicketEvidence?, admin: Boolean,
+                 nowEpochMs: Long): List<String> {
+        val errors = inputErrors(draft,admin).toMutableList()
         if (evidence == null) { errors += "Fresh broker quote, instrument and account risk evidence required"; return errors }
         if (evidence.accountId != draft.accountId || evidence.connectionId != draft.connectionId ||
             evidence.symbol != draft.symbol) errors += "Evidence scope does not match the selected account and instrument"

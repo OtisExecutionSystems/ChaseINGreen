@@ -181,7 +181,16 @@ internal fun MovementInstrument.resolveTicket(
 
 private fun MovementInstrument.sameBinding(other: MovementInstrument) =
     identity == other.identity && symbol == other.symbol && movementAccount == other.movementAccount &&
-        movementConnection == other.movementConnection && listingEvidence?.base == other.listingEvidence?.base
+        movementConnection == other.movementConnection && listingEvidence?.base == other.listingEvidence?.base &&
+        listingEvidence?.surface == other.listingEvidence?.surface
+
+internal fun MovementInstrument.catalogLabel(now: Instant, deadline: Instant): String? {
+    val evidence = listingEvidence ?: return null
+    if (evidence.surface == "crypto_com_exchange") return "Crypto.com Exchange"
+    if (now >= deadline || (evidence.until ?: 0.0) <= now.seconds() || evidence.restricted ||
+        movementAccount == null || movementConnection == null || product != "spot" || evidence.sides.isEmpty()) return null
+    return "Catalog only · " + evidence.sides.joinToString(" / ") { if (it == "sell_owned") "sell owned" else "buy" }
+}
 
 internal enum class CatalogAccess(val label: String) {
     RESTRICTED("Restricted"), MARKET("Market data only"), ELIGIBLE("Account eligible"), UNKNOWN("Access unverified")

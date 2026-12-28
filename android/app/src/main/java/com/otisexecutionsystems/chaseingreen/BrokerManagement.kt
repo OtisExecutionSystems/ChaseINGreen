@@ -1,0 +1,162 @@
+package com.otisexecutionsystems.chaseingreen
+
+import androidx.compose.runtime.*
+import androidx.compose.material3.*
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.Instant
+
+internal const val MANAGEMENT = "/match-trader/manual-management"
+
+internal fun BrokerAccount.manualScope(): String {
+    require(validId(id) && validId(connectionId) && id == canonicalId)
+    return "account_id=$id&connection_id=$connectionId"
+}
+
+internal data class BrokerTarget(val id: String, val symbol: String, val pending: Boolean)
+internal data class BrokerReadback(val summary: String, val targets: List<BrokerTarget>)
+
+private fun JSONObject.bound(account: String, connection: String, native: String) {
+    require(get("account_id") == account && get("connection_id") == connection && get("native_account_id") == native)
+}
+
+internal fun decodeReadback(data: JSONObject, tickets: JSONArray, account: String, connection: String, native: String): BrokerReadback {
+    require(data.get("canonical_account") == account && data.get("connection") == connection &&
+        data.get("native_account") == native && data.get("positions_complete") == true && data.get("pending_complete") == true)
+    val observed = Instant.parse(data.getString("observed_at"))
+    fun targets(key: String) = data.getJSONArray(key).let { items ->
+        List(items.length()) { i ->
+            val r = items.getJSONObject(i)
+            val id = r.getString("id")
+            val symbol = r.getString("symbol")
+            require(id.isNotBlank() && symbol.isNotBlank())
+            BrokerTarget(id,symbol,key == "pending")
+        }.also { rows -> require(rows.distinctBy { it.id }.size == rows.size) }
+    }
+    val positions = targets("positions")
+    val pending = targets("pending")
+    val changes = data.getJSONArray("unresolved")
+    val states = listOf(tickets,changes).flatMap { entries ->
+        List(entries.length()) { i ->
+            val r = entries.getJSONObject(i)
+            r.bound(account,connection,native)
+            require(r.get("automatic_retry") == false && r.get("verified") == false)
+            r.getString("state").also { require(it.matches(Regex("[a-zA-Z_]{1,48}"))) }
+        }
+    }
+    val message = if (states.isEmpty()) "No unresolved records returned. Fill status requires independent evidence."
+        else "Unresolved · " + states.groupingBy { it }.eachCount().entries.joinToString { "${it.value} ${it.key}" } +
+            (if (tickets.length()==20 || changes.length()==20) " · limited sample" else "") + " · do not retry"
+    return BrokerReadback("As of $observed · ${positions.size} positions · ${pending.size} pending orders\n$message", positions + pending)
+}
+
+private val priceActions = setOf("STOP_LOSS","TAKE_PROFIT","PARTIAL_CLOSE")
+private val actions = listOf("STOP_LOSS","TAKE_PROFIT","BREAK_EVEN","PARTIAL_CLOSE","CLOSE_POSITION")
+private fun positive(s: String) = s.matches(Regex("[0-9]+([.][0-9]+)?")) && s.toBigDecimalOrNull()?.signum() == 1
+
+internal data class BrokerReview(val symbol: String, val side: String = "", val orderType: String = "",
+    val quantity: String = "", val stop: String = "", val profit: String = "", val activation: String = "",
+    val movement: String = "", val loss: String = "", val margin: String = "",
+    val target: BrokerTarget? = null, val action: String = "", val value: String = "") {
+    val entry get() = target == null
+    fun body(account: String, connection: String): JSONObject {
+        require(symbol.isNotBlank() && symbol.length <= 80)
+        val json = JSONObject().put("account_id",account).put("connection_id",connection).put("symbol",symbol)
+        if (target != null) {
+            require(target.symbol == symbol && target.id.isNotBlank() &&
+                (if (target.pending) action == "CANCEL_PENDING" else action in actions))
+            if (action in priceActions) { require(positive(value)); json.put("value",value) }
+            return json.put("action",action).put("target_id",target.id)
+        }
+        require(side in listOf("BUY","SELL") && orderType in listOf("MARKET","LIMIT","STOP"))
+        require(listOf(quantity,stop,loss,margin).all(::positive) && (profit.isEmpty() || positive(profit)))
+        require(movement.matches(Regex("[0-9]+([.][0-9]+)?")))
+        if (orderType != "MARKET") { require(positive(activation)); json.put("activation_price",activation) }
+        if (profit.isNotEmpty()) json.put("take_profit",profit)
+        return json.put("side",side).put("order_type",orderType).put("quantity",quantity).put("stop",stop)
+            .put("price_move",movement).put("maximum_loss",loss).put("maximum_margin",margin)
+            .put("execution_policy","QUALIFIED_RISK")
+    }
+
+    fun receipt(r: JSONObject, request: JSONObject, native: String): String {
+        r.bound(request.getString("account_id"),request.getString("connection_id"),native)
+        val at = Instant.parse(r.getString("observed_at"))
+        val count = r.getJSONArray("blockers").length()
+        val result = if (target == null) {
+            require(r.get("state") == "PREVIEW_ONLY" && r.get("can_submit") == false &&
+                r.get("execution_policy") == "QUALIFIED_RISK" && r.get("symbol") == symbol &&
+                r.get("side") == side && r.get("order_type") == orderType && r.getString("quantity") == quantity)
+            val risk = r.getJSONObject("account_protection")
+            val passed = risk.opt("result") == "RISK_CHECK_PASSED" && count == 0
+            fun amount(name: String) = r.optString(name).toBigDecimalOrNull()?.toPlainString() ?: "unavailable"
+            "Risk ${if (passed) "check passed" else "unconfirmed"} · modeled loss ${amount("modeled_risk")} · margin ${amount("required_margin")}"
+        } else {
+            require(r.get("qualified") == true && r.get("execution_authorized") == false &&
+                r.get("qualification_scope") == "read_and_compile_only" && r.get("action") == action &&
+                r.get("target_id") == target.id)
+            "Broker rules checked · $action"
+        }
+        return "$result · $count blockers · as of $at · no order sent"
+    }
+}
+
+@Composable
+internal fun BrokerCheck(model: ChaseModel, account: BrokerAccount, check: BrokerReview, ready: Boolean) {
+    key(account.key(),model.customer?.userId,check) {
+        var requested by remember { mutableIntStateOf(0) }
+        var result by remember { mutableStateOf<String?>(null) }
+        val valid = ready && runCatching { check.body(account.id,requireNotNull(account.connectionId)) }.isSuccess
+        TextButton(enabled = valid && (requested == 0 || result != null), onClick = { result = null; requested++ }) {
+            Text(if (check.entry) "Check broker risk · preview only" else "Check broker rules · no order")
+        }
+        if (requested > 0) {
+            LaunchedEffect(requested) {
+                fetchEvidence({ result = it }) {
+                    model.adminEvidence { api,token ->
+                        require(account.aquaEligible(model.customer?.userId))
+                        api.checkBrokerReview(token,account,check)
+                    }
+                }?.let { result = it }
+            }
+            Text(result ?: "Checking broker rules…")
+        }
+    }
+}
+
+@Composable
+internal fun BrokerManagement(model: ChaseModel, account: BrokerAccount) {
+    var generation by remember { mutableIntStateOf(0) }
+    var read by remember { mutableStateOf<BrokerReadback?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    TextButton(enabled = generation == 0 || error != null || read != null,
+        onClick = { read = null; error = null; generation++ }) { Text("Check positions and unresolved orders") }
+    if (generation == 0) return
+    LaunchedEffect(generation) {
+        read = fetchEvidence({ error = it }) {
+            model.adminEvidence { api,token -> api.brokerReadback(token,account) }
+        }
+    }
+    val snapshot = read
+    if (snapshot == null) { Text(error ?: "Checking broker records…"); return }
+    Text(snapshot.summary)
+    snapshot.targets.forEach { target -> key(target,generation) {
+        var expanded by remember { mutableStateOf(false) }
+        TextButton(onClick = { expanded = !expanded }) {
+            Text("${target.symbol} · ${if (target.pending) "Pending" else "Position"} · ${target.id}")
+        }
+        if (expanded) {
+            var selected by remember { mutableStateOf("") }
+            val options = if (target.pending) listOf("CANCEL_PENDING") else actions
+            options.forEach { action ->
+                TextButton(onClick = { selected = action }) { Text("Check " + action.lowercase().replace('_',' ')) }
+            }
+            if (selected.isNotEmpty()) {
+                var value by remember(selected) { mutableStateOf("") }
+                Text("Review only · " + selected.lowercase().replace('_',' '))
+                if (selected in priceActions) OutlinedTextField(value, { value = it.take(32) },
+                    label = { Text(if (selected == "PARTIAL_CLOSE") "Volume to reduce" else "Protection price") })
+                BrokerCheck(model,account,BrokerReview(target.symbol,target=target,action=selected,value=value),true)
+            }
+        }
+    } }
+}

@@ -155,6 +155,9 @@ internal fun AquaEvidence(model: ChaseModel, account: BrokerAccount) {
     val currency = account.currency
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(roomAccountLabel(account), color = accent)
+        if (model.customer?.isAdmin == true && account.aquaEligible(model.customer?.userId)) {
+            key(account.key(), model.customer?.userId) { BrokerManagement(model,account) }
+        }
         Text(if (model.aquaReads[key] != null && direct == null && model.reading != key)
             "Previous broker read expired or superseded." else model.aquaMessages[key] ?: "Select an eligible connected account for a broker read.")
         TextButton(enabled = !model.busy && model.reading == null && account.aquaEligible(model.customer?.userId),

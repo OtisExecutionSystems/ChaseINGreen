@@ -512,6 +512,21 @@ internal class ChaseApi {
         if (approve) java.util.UUID.fromString(response.getString("connection_id"))
     }
 
+    suspend fun brokerReadback(token: String, row: BrokerAccount): BrokerReadback {
+        val scope = row.manualScope()
+        val snapshot = JSONObject(get("$MANAGEMENT/context?$scope&interactive=true",token))
+        val tickets = JSONArray(get("$MANAGEMENT/tickets/unresolved?$scope",token))
+        return decodeReadback(snapshot,tickets,row.id,requireNotNull(row.connectionId),requireNotNull(row.number))
+    }
+
+    suspend fun checkBrokerReview(token: String, row: BrokerAccount, check: BrokerReview): String {
+        row.manualScope()
+        val payload = check.body(row.id,requireNotNull(row.connectionId))
+        val path = if (check.entry) "ticket-preview" else "qualify"
+        val result = JSONObject(request("$MANAGEMENT/$path",token,"POST",payload.toString()))
+        return check.receipt(result,payload,requireNotNull(row.number))
+    }
+
     suspend fun labMarketInputs(token: String): List<String> {
         val raw = get("/admin/auto-trader/trading-lab",token)
         return withContext(Dispatchers.Default) { marketInputs(JSONObject(raw)) }

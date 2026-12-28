@@ -225,7 +225,8 @@ internal fun ScanRow.matchesSide(side: String) = when (side) {
 internal data class ListingEvidence(
     val base: String?, val scope: String?, val tradable: Boolean?, val limitOnly: Boolean?,
     val cancelOnly: Boolean?, val postOnly: Boolean?,
-    val availability: String? = null, val eligible: Boolean? = null, val until: Double? = null
+    val availability: String? = null, val eligible: Boolean? = null, val until: Double? = null,
+    val surface: String? = null, val sides: List<String> = emptyList()
 ) {
     val restricted = tradable == false || cancelOnly == true || eligible == false || availability == "restricted"
     val restriction: String? = listOfNotNull(
@@ -242,12 +243,16 @@ private fun JSONObject.listingEvidence(now: Double): ListingEvidence? {
         it.isNotBlank() && it.length <= 128 && it.none(Char::isISOControl)
     }
     val scope = (opt("listing_scope") as? String)?.takeIf { it == "public" }
+    val sides = optJSONArray("catalog_sides")?.takeIf { it.length() in 1..2 }?.let { a ->
+        List(a.length()) { a.optString(it) }.takeIf { it == listOf("sell_owned") || it == listOf("buy","sell_owned") }
+    }.orEmpty()
     val evidence = ListingEvidence(base, scope, opt("tradable_flag") as? Boolean,
         opt("limit_only") as? Boolean, opt("cancel_only") as? Boolean, opt("post_only") as? Boolean,
         opt("availability") as? String, opt("account_eligible") as? Boolean,
-        (opt("eligibility_expires") as? Number)?.toDouble()?.takeIf { it > now && it <= now + 60 })
+        (opt("eligibility_expires") as? Number)?.toDouble()?.takeIf { it > now && it <= now + 60 },
+        opt("account_surface") as? String, sides)
     return evidence.takeUnless { base == null && scope == null && it.tradable == null &&
-        it.limitOnly == null && it.cancelOnly == null && it.postOnly == null && it.availability == null && it.eligible == null }
+        it.limitOnly == null && it.cancelOnly == null && it.postOnly == null && it.availability == null && it.eligible == null && it.surface == null && sides.isEmpty() }
 }
 
 internal data class MovementInstrument(

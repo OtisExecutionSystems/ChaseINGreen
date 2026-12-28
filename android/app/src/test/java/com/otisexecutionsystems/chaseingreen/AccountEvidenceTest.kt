@@ -49,19 +49,69 @@ class AccountEvidenceTest {
 
     @Test fun ledgerFailureAndPassiveInputsRemainDistinct() {
         val payload = JSONObject("""{"ledger_unavailable":"ACCESS_EVENT","market_evidence":{
-            "identity_match":true,"action":"NO_TRADE","training_eligible":false,"execution_authorized":false,
+            "identity_match":true,"observation_match":true,"action":"NO_TRADE","training_eligible":false,"execution_authorized":false,
             "as_of":1000,"groups":[{"provider":"kraken","product":"spot","currency":"USD","basis":"24h",
-            "up":1,"neutral":0,"down":2,"receipt_only":1,"account_eligible":0}]}}""")
+            "up":1,"neutral":0,"down":2,"receipt_only":1,"account_eligible":0,"catalog_buy":0,"catalog_sell_owned":0,"unverified":0}]}}""")
         fun lines() = marketInputs(payload)
         assertTrue(lines().first().contains("database access"))
         assertTrue(lines().last().contains("3 observations"))
         val evidence = payload.getJSONObject("market_evidence")
-        for (key in listOf("identity_match","training_eligible","execution_authorized")) {
+        for (key in listOf("identity_match","observation_match","training_eligible","execution_authorized")) {
             evidence.put(key,!evidence.getBoolean(key))
             assertTrue(runCatching { lines() }.isFailure)
             evidence.put(key,!evidence.getBoolean(key))
         }
         payload.remove("market_evidence")
         assertEquals("Market inputs unavailable",lines().last())
+    }
+
+    @Test fun exactEntryScopeAndNoSubmission() {
+        for (side in listOf("BUY","SELL")) {
+            val check = BrokerReview("EURUSD",side,"MARKET","0.010","1.1","1.2","","0","5","50")
+            val body = check.body("a","c")
+            assertEquals("0.010",body.get("quantity"))
+            assertEquals("QUALIFIED_RISK",body.get("execution_policy"))
+            assertTrue(runCatching { check.copy(stop="").body("a","c") }.isFailure)
+            val receipt = JSONObject(body.toString()).put("native_account_id","n").put("state","PREVIEW_ONLY")
+                .put("observed_at",now.toString()).put("can_submit",false).put("blockers",org.json.JSONArray())
+                .put("account_protection",JSONObject().put("result","NOT_CALCULATED"))
+            assertTrue(check.receipt(receipt,body,"n").contains("unconfirmed"))
+            assertTrue(runCatching { check.receipt(receipt,body,"other") }.isFailure)
+            assertTrue(runCatching { check.receipt(receipt.put("can_submit",true),body,"n") }.isFailure)
+        }
+    }
+
+    @Test fun exactManagementTargetAndReadOnlyScope() {
+        for (action in listOf("STOP_LOSS","TAKE_PROFIT","BREAK_EVEN","PARTIAL_CLOSE","CLOSE_POSITION","CANCEL_PENDING")) {
+            val target = BrokerTarget("target","EURUSD",action == "CANCEL_PENDING")
+            val check = BrokerReview(target.symbol,target=target,action=action,value="0.1")
+            val body = check.body("a","c")
+            val response = JSONObject(body.toString()).put("qualified",true).put("execution_authorized",false)
+                .put("qualification_scope","read_and_compile_only").put("observed_at",now.toString())
+                .put("native_account_id","n").put("blockers",org.json.JSONArray())
+            assertTrue(check.receipt(response,body,"n").contains("no order sent"))
+            assertTrue(runCatching { check.receipt(response.put("target_id","other"),body,"n") }.isFailure)
+            assertTrue(runCatching { check.copy(symbol="other").body("a","c") }.isFailure)
+        }
+    }
+
+    @Test fun incompleteSnapshotNeverMeansEmpty() {
+        val data = JSONObject("""{"canonical_account":"a","native_account":"n","connection":"c",
+            "observed_at":"2026-12-28T20:00:00Z","positions_complete":true,"pending_complete":true,
+            "positions":[],"pending":[],"unresolved":[]}""")
+        fun read() = decodeReadback(data,org.json.JSONArray(),"a","c","n")
+        assertTrue(read().targets.isEmpty())
+        data.put("pending_complete",false)
+        assertTrue(runCatching { read() }.isFailure)
+    }
+
+    @Test fun catalogSidesExpireWithoutCreatingRights() {
+        val item = row("unverified",JSONObject.NULL)
+        val tagged = item.copy(listingEvidence=item.listingEvidence!!.copy(sides=listOf("sell_owned")))
+        assertEquals(CatalogAccess.UNKNOWN,tagged.accessAt(now,end))
+        assertEquals("Catalog only · sell owned",tagged.catalogLabel(now,end))
+        assertNull(tagged.catalogLabel(now.plusSeconds(20),end))
+        val exchange = item.copy(listingEvidence=item.listingEvidence.copy(surface="crypto_com_exchange"))
+        assertNull(item.resolveTicket(end,now,emptyList(),listOf(exchange)))
     }
 }

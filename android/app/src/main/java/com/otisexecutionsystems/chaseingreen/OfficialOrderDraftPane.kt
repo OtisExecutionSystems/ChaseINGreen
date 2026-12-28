@@ -9,7 +9,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-/** Apple official ticket structure, staged locally. Provider preview and submission are intentionally absent. */
+/** Apple official ticket structure, staged locally. Only the authenticated non-submitting preview is available. */
 @Composable
 internal fun OfficialOrderDraftPane(model: ChaseModel, account: BrokerAccount, initialSymbol: String, fixedInstrument: Boolean, onManual: () -> Unit) {
     var symbol by remember(account.id) { mutableStateOf(initialSymbol) }
@@ -27,7 +27,7 @@ internal fun OfficialOrderDraftPane(model: ChaseModel, account: BrokerAccount, i
         symbol.trim(), side, orderType, quantity.toDoubleOrNull(), activation.toDoubleOrNull(),
         stop.toDoubleOrNull(), target.toDoubleOrNull(), movement.toDoubleOrNull(),
         maxLoss.toDoubleOrNull(), maxMargin.toDoubleOrNull())
-    val blockers = OfficialOrderReview.blockers(draft, null, true, System.currentTimeMillis())
+    val blockers = OfficialOrderReview.inputErrors(draft,true)
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         TextButton(onClick = onManual) { Text("← Manual journal") }
         Text("Aqua manual order ticket · review only", color = Color(0xFFFAD67A))
@@ -70,8 +70,11 @@ internal fun OfficialOrderDraftPane(model: ChaseModel, account: BrokerAccount, i
         OutlinedTextField(movement, { movement = it.take(24) }, label = { Text("Allowed price movement") }, singleLine = true)
         OutlinedTextField(maxLoss, { maxLoss = it.take(24) }, label = { Text("Maximum modeled loss") }, singleLine = true)
         OutlinedTextField(maxMargin, { maxMargin = it.take(24) }, label = { Text("Maximum required margin") }, singleLine = true)
-        Text("Review unavailable until fresh broker quote, instrument rules, account equity, risk, margin and unresolved-order recovery are qualified.",
-            color = Color(0xFFFFB067))
+        if (account.aquaEligible(model.customer?.userId)) {
+            val check = BrokerReview(symbol.trim(),side,orderType,quantity,stop,target,
+                if (orderType == "MARKET") "" else activation,movement,maxLoss,maxMargin)
+            BrokerCheck(model,account,check,blockers.isEmpty())
+        }
         blockers.forEach { Text("• $it", color = Color.LightGray) }
         Text("No broker order can be submitted from this Android build.", color = Color(0xFFFFB067))
         if (BuildConfig.DEBUG) {

@@ -284,11 +284,11 @@ internal fun marketInputs(payload: JSONObject): List<String> {
     }
     val evidence = payload.optJSONObject("market_evidence")
         ?: return lines + "Market inputs unavailable"
-    require(evidence.opt("identity_match") == true && evidence.opt("action") == "NO_TRADE" &&
+    require(evidence.opt("identity_match") == true && evidence.opt("observation_match") == true && evidence.opt("action") == "NO_TRADE" &&
         evidence.opt("execution_authorized") == false && evidence.opt("training_eligible") == false)
     val stamp = (evidence.get("as_of") as Number).toDouble()
     require(stamp.isFinite() && stamp > 0)
-    lines += "Matched identities at ${epochLabel(stamp)} · observation only · no trade or training"
+    lines += "Matched identities and observations at ${epochLabel(stamp)} · observation only · no trade or training"
     val groups = evidence.rows("groups")
     if (groups.isEmpty()) lines += "No current market inputs at snapshot time"
     for (row in groups) {
@@ -299,9 +299,13 @@ internal fun marketInputs(payload: JSONObject): List<String> {
         val total = up + down + neutral
         val eligible = count("account_eligible")
         val receipt = count("receipt_only")
-        require(eligible <= total && receipt <= total)
+        val unknown = count("unverified")
+        val buy = count("catalog_buy")
+        val owned = count("catalog_sell_owned")
+        require(eligible + unknown <= total && receipt <= total && buy <= total && owned <= total)
         lines += listOf("provider","product","currency","basis").joinToString(" · ") { row.getString(it) } +
             "\n$total observations · $eligible account eligible · $receipt receipt only" +
+            "\n$unknown unverified · catalog only · $buy buy · $owned sell owned" +
             "\n$up up · $neutral neutral · $down down"
     }
     return lines

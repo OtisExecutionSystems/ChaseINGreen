@@ -1078,7 +1078,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                             movementCache[source] = rows
                             movementArrival = now
                             indexCatalog(source, session)
-                            movementRetry[source] = elapsed() + if (rows.isEmpty()) 15000L else 10000L
+                            movementRetry[source] = elapsed() + when { source == "ibkr" -> 7000L; rows.isEmpty() -> 15000L; else -> 10000L }
                             if (BuildConfig.DISCOVER_ACCEPTANCE) android.util.Log.i("CigDiscoverQA",
                                 "provider=$source catalog=${rows.size + catalog.unpriced.size} current=${rows.size} " +
                                 "changes=${rows.count { it.movement() != null }} volume=${rows.count { it.volume != null }} requestMs=${elapsed()-start} " +
@@ -3035,13 +3035,13 @@ internal fun NewTradeEntry(model: ChaseModel) {
     LaunchedEffect(ticket) {
         if (ticket != null) while (true) { checkedAt = Instant.now(); delay(1000) }
     }
-    val access = ticket?.let {
-        val catalog = model.unpricedCache[it.provider]
-        val current = catalog?.let { (deadline, listings) ->
+    val liveCatalog = ticket?.let { model.unpricedCache[it.provider] }
+    val liveTicket = ticket?.let {
+        liveCatalog?.let { (deadline, listings) ->
             it.resolveTicket(deadline, checkedAt, model.movementCache[it.provider].orEmpty(), listings)
         }
-        current?.accessAt(checkedAt, catalog?.first) ?: CatalogAccess.UNKNOWN
     }
+    val access = liveTicket?.accessAt(checkedAt, liveCatalog?.first) ?: CatalogAccess.UNKNOWN
     var symbol by remember(ticket) { mutableStateOf(ticket?.native ?: model.selectedHomeSymbol) }
     var direction by remember { mutableStateOf("long") }
     var entry by remember { mutableStateOf("") }
@@ -3091,7 +3091,7 @@ internal fun NewTradeEntry(model: ChaseModel) {
         Text("Quick Trade Entry", color = SoftGold, fontSize = 27.sp, fontWeight = FontWeight.Black)
         ChaseCard {
             Text("Manual trade journal", color = SoftGold, fontWeight = FontWeight.Bold)
-            Text(if (ticket != null) "${access?.label}. Journal entries never send orders."
+            Text(if (ticket != null) "${access.label}. Journal entries never send orders."
                 else "This records a trade in ChaseINGreen. It does not send a broker order.", color = Color.LightGray)
         }
         Box {
@@ -3113,7 +3113,8 @@ internal fun NewTradeEntry(model: ChaseModel) {
         }
         if (ticket != null) Text(listOfNotNull(marketSource(ticket.provider), ticket.symbol, ticket.product,
             ticket.currency, ticket.listingEvidence?.base?.let { "Base $it" },
-            ticket.listingEvidence?.restriction).joinToString(" · "), color = SoftGold)
+            liveCatalog?.let { liveTicket?.catalogLabel(checkedAt,it.first) },
+            liveTicket?.listingEvidence?.restriction).joinToString(" · "), color = SoftGold)
         OutlinedTextField(symbol, { symbol = it.take(20).uppercase() }, readOnly = ticket != null, label = { Text("Symbol") }, singleLine = true,
             modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
