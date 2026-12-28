@@ -471,9 +471,8 @@ struct ContentView: View {
             .webAuth()
             .audience(Self.auth0APIAudience)
             .scope("openid profile email offline_access")
-            .parameters([
-                "prompt": "select_account"
-            ])
+            // Let the system browser reuse its existing OES session.
+            // Explicit logout still clears the federated session.
             .start { result in
                 switch result {
                 case .success(let credentials):
