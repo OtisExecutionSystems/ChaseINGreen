@@ -224,9 +224,12 @@ internal fun ScanRow.matchesSide(side: String) = when (side) {
 // can narrow a market observation but never grant an account a trading right.
 internal data class ListingEvidence(
     val base: String?, val scope: String?, val tradable: Boolean?, val limitOnly: Boolean?,
-    val cancelOnly: Boolean?, val postOnly: Boolean?
+    val cancelOnly: Boolean?, val postOnly: Boolean?,
+    val availability: String? = null, val eligible: Boolean? = null, val until: Double? = null
 ) {
+    val restricted = tradable == false || cancelOnly == true || eligible == false || availability == "restricted"
     val restriction: String? = listOfNotNull(
+        "Restricted".takeIf { restricted && tradable != false && cancelOnly != true },
         "Trading unavailable".takeIf { tradable == false },
         "Cancel only".takeIf { cancelOnly == true },
         "Limit only".takeIf { limitOnly == true },
@@ -234,15 +237,17 @@ internal data class ListingEvidence(
     ).takeIf { it.isNotEmpty() }?.joinToString(" · ")
 }
 
-private fun JSONObject.listingEvidence(): ListingEvidence? {
+private fun JSONObject.listingEvidence(now: Double): ListingEvidence? {
     val base = (opt("base") as? String)?.takeIf {
         it.isNotBlank() && it.length <= 128 && it.none(Char::isISOControl)
     }
     val scope = (opt("listing_scope") as? String)?.takeIf { it == "public" }
     val evidence = ListingEvidence(base, scope, opt("tradable_flag") as? Boolean,
-        opt("limit_only") as? Boolean, opt("cancel_only") as? Boolean, opt("post_only") as? Boolean)
+        opt("limit_only") as? Boolean, opt("cancel_only") as? Boolean, opt("post_only") as? Boolean,
+        opt("availability") as? String, opt("account_eligible") as? Boolean,
+        (opt("eligibility_expires") as? Number)?.toDouble()?.takeIf { it > now && it <= now + 60 })
     return evidence.takeUnless { base == null && scope == null && it.tradable == null &&
-        it.limitOnly == null && it.cancelOnly == null && it.postOnly == null }
+        it.limitOnly == null && it.cancelOnly == null && it.postOnly == null && it.availability == null && it.eligible == null }
 }
 
 internal data class MovementInstrument(
@@ -309,7 +314,7 @@ internal fun decodeMovements(body: org.json.JSONObject, provider: String, now: I
             if (provider == "coinbase" || provider == "robinhood") require(product == "spot")
             if (provider == "kraken") require(product == "spot" && currency == "USD")
             val volume = item.optString("volume").toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
-            val listing = MovementInstrument(provider, native, field("symbol"), product, currency, account, connection, volume, item.listingEvidence())
+            val listing = MovementInstrument(provider, native, field("symbol"), product, currency, account, connection, volume, item.listingEvidence(now.seconds()))
             if (!seen.add(listing.identity)) duplicates.add(listing.identity)
             // A valid listing survives a missing, malformed, future or stale quote.
             unpriced.add(listing)

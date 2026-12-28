@@ -177,13 +177,22 @@ internal fun IntelligenceLink(model: ChaseModel,lab: Boolean) {
     val label = if (lab) "ML Learning Lab" else "Trade Intelligence"
     AdminLink(label) { open = true }
     if (open) {
-        var result by remember { mutableStateOf(listOf("Loading…")) }
-        LaunchedEffect(lab) {
-            fetchEvidence({ result = listOf(it) }) { model.adminEvidence { api,token -> api.intelligence(token,lab) } }
+        var result by remember(model.customer?.userId) { mutableStateOf(listOf("Loading…")) }
+        var market by remember(model.customer?.userId) { mutableStateOf(emptyList<String>()) }
+        LaunchedEffect(lab,model.customer?.userId) {
+            if (lab) {
+                market = listOf("Loading market inputs…")
+                fetchEvidence({ market = listOf("Market inputs · $it") }) {
+                    model.adminEvidence { api,token -> api.labMarketInputs(token) }
+                }?.let { market = it }
+            }
+        }
+        LaunchedEffect(lab,model.customer?.userId) {
+            fetchEvidence({ result = listOf("Analytics · $it") }) { model.adminEvidence { api,token -> api.intelligence(token,lab) } }
                 ?.let { result = it }
         }
         AlertDialog(onDismissRequest = { open = false },title = { Text(label) },
-            text = { Column(Modifier.verticalScroll(rememberScrollState())) { result.forEach { Text(it) } } },
+            text = { Column(Modifier.verticalScroll(rememberScrollState())) { (market + result).forEach { Text(it) } } },
             confirmButton = { TextButton({ open = false }) { Text("Back") } })
     }
 }

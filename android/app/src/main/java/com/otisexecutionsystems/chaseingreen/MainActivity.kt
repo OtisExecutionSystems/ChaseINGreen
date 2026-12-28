@@ -2707,7 +2707,7 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                 loading -> "Loading $provider listings…"
                 else -> "Catalog expired. Refresh to check availability."
             }
-            Text(listOfNotNull(coverage, detail, if (total > 0) "Market data only · trading access unverified" else null).joinToString(" · "), color = Color.LightGray, fontSize = 12.sp)
+            Text(listOfNotNull(coverage, detail, if (total > 0) "Market observations · check account access" else null).joinToString(" · "), color = Color.LightGray, fontSize = 12.sp)
             if (total > 0 && query.isNotEmpty() && listingBands.isEmpty() && bands.values.all { it.isEmpty() })
                 Text("No matching ticker. Clear search to see all listings.", color = Color.LightGray)
             else if (total > 0 && side != "Both" && listingBands.values.all { it.isEmpty() } &&
@@ -2746,7 +2746,7 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
             if (unpriced.isNotEmpty()) item(key = "$rank-unpriced") {
                 Text("Price unavailable", color = Color.LightGray)
                 DiscoverStrip(unpriced, controls, { it.identity }) { listing ->
-                    TextButton(onClick = { trade(listing) }) {
+                    TextButton(enabled = listing.listingEvidence?.restricted != true, onClick = { trade(listing) }) {
                         Text(listOfNotNull(listing.symbol, "—", marketSource(listing.provider), listing.product,
                             listing.listingEvidence?.restriction).joinToString(" · "))
                     }
@@ -2834,7 +2834,7 @@ private fun MovementTile(row: ScanRow, tint: Color, open: () -> Unit, firstDraw:
             }
         }
         BasicText(text, Modifier.then(measure).then(probe).widthIn(min = 140.dp).clip(RoundedCornerShape(12.dp))
-            .background(Surface).clickable {
+            .background(Surface).clickable(enabled = row.listingEvidence?.restricted != true) {
                 val down = pressed[0]
                 pressed[0] = null
                 if (BuildConfig.DISCOVER_ACCEPTANCE && down != null) {
@@ -3031,6 +3031,17 @@ private fun ResearchObservations(model: ChaseModel, navigate: (ChaseDestination)
 @Composable
 internal fun NewTradeEntry(model: ChaseModel) {
     val ticket = model.movementTicket
+    var checkedAt by remember(ticket) { mutableStateOf(Instant.now()) }
+    LaunchedEffect(ticket) {
+        if (ticket != null) while (true) { checkedAt = Instant.now(); delay(1000) }
+    }
+    val access = ticket?.let {
+        val catalog = model.unpricedCache[it.provider]
+        val current = catalog?.let { (deadline, listings) ->
+            it.resolveTicket(deadline, checkedAt, model.movementCache[it.provider].orEmpty(), listings)
+        }
+        current?.accessAt(checkedAt, catalog?.first) ?: CatalogAccess.UNKNOWN
+    }
     var symbol by remember(ticket) { mutableStateOf(ticket?.native ?: model.selectedHomeSymbol) }
     var direction by remember { mutableStateOf("long") }
     var entry by remember { mutableStateOf("") }
@@ -3059,7 +3070,7 @@ internal fun NewTradeEntry(model: ChaseModel) {
     val officialAccount = selectedAccount?.takeIf { model.customer?.isAdmin == true && model.customer?.isBanned == false &&
         RoomBroker.AQUA.matches(it.broker) &&
         it.connectionMode == "official_trader_api" && it.connectionId != null &&
-        (ticket == null || (it.aquaEligible(model.customer?.userId) &&
+        (ticket == null || (access == CatalogAccess.ELIGIBLE && it.aquaEligible(model.customer?.userId) &&
             ticket.boundDraft(it.id, it.connectionId) && ticket.native == symbol)) }
     val entryNumber = entry.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
     val quantityNumber = quantity.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
@@ -3080,7 +3091,7 @@ internal fun NewTradeEntry(model: ChaseModel) {
         Text("Quick Trade Entry", color = SoftGold, fontSize = 27.sp, fontWeight = FontWeight.Black)
         ChaseCard {
             Text("Manual trade journal", color = SoftGold, fontWeight = FontWeight.Bold)
-            Text(if (ticket != null) "Market data only · trading access unverified. Journal entries never send orders."
+            Text(if (ticket != null) "${access?.label}. Journal entries never send orders."
                 else "This records a trade in ChaseINGreen. It does not send a broker order.", color = Color.LightGray)
         }
         Box {

@@ -125,7 +125,7 @@ internal class SpotReferences {
     fun apply(catalog: MovementCatalog, now: Instant): List<ScanRow> {
         val next = mutableMapOf<String, ScanRow>()
         fun prior(item: MovementInstrument) = previous[item.identity]?.takeIf {
-            it.instrument() == item.copy(volume = null) && it.observed <= now && it.observed.plusSeconds(300) >= now
+            it.instrument().sameBinding(item) && it.observed <= now && it.observed.plusSeconds(300) >= now
         }
         catalog.unpriced.forEach { item -> prior(item)?.let { next[item.identity] = it } }
         val result = catalog.prices.map { row ->
@@ -173,8 +173,30 @@ internal fun MovementInstrument.resolveTicket(
     deadline: Instant, now: Instant, prices: List<ScanRow>, unpriced: List<MovementInstrument>
 ): MovementInstrument? {
     if (!validListing(deadline,now)) return null
-    val target = copy(volume = null)
-    val priced = prices.any { it.identity == identity && it.instrument() == target }
-    val listed = unpriced.any { it.identity == identity && it.copy(volume = null) == target }
-    return target.takeIf { priced || listed }
+    val current = (prices.asSequence().filter { it.identity == identity }.map { it.instrument() } +
+        unpriced.asSequence().filter { it.identity == identity }).singleOrNull() ?: return null
+    if (!sameBinding(current) || current.listingEvidence?.restricted == true) return null
+    return current.copy(volume = null)
+}
+
+private fun MovementInstrument.sameBinding(other: MovementInstrument) =
+    identity == other.identity && symbol == other.symbol && movementAccount == other.movementAccount &&
+        movementConnection == other.movementConnection && listingEvidence?.base == other.listingEvidence?.base
+
+internal enum class CatalogAccess(val label: String) {
+    RESTRICTED("Restricted"), MARKET("Market data only"), ELIGIBLE("Account eligible"), UNKNOWN("Access unverified")
+}
+
+// Advisory only. No direction, risk approval or execution authority follows from catalog access.
+internal fun MovementInstrument.accessAt(now: Instant, deadline: Instant?): CatalogAccess {
+    val evidence = listingEvidence
+    return when {
+        evidence?.restricted == true -> CatalogAccess.RESTRICTED
+        deadline == null || now >= deadline -> CatalogAccess.UNKNOWN
+        evidence?.availability == "market_only" -> CatalogAccess.MARKET
+        evidence?.availability == "account_eligible" && evidence.eligible == true &&
+            evidence.scope != "public" && !movementAccount.isNullOrBlank() && !movementConnection.isNullOrBlank() &&
+            (evidence.until ?: 0.0) > now.seconds() -> CatalogAccess.ELIGIBLE
+        else -> CatalogAccess.UNKNOWN
+    }
 }

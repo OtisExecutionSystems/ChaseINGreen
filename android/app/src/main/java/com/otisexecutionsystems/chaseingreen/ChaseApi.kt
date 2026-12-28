@@ -512,6 +512,11 @@ internal class ChaseApi {
         if (approve) java.util.UUID.fromString(response.getString("connection_id"))
     }
 
+    suspend fun labMarketInputs(token: String): List<String> {
+        val raw = get("/admin/auto-trader/trading-lab",token)
+        return withContext(Dispatchers.Default) { marketInputs(JSONObject(raw)) }
+    }
+
     suspend fun intelligence(token: String, lab: Boolean): List<String> {
         val route = if (lab) "/admin/dashboard/intelligence/ml-lab" else "/admin/dashboard/intelligence"
         val data = JSONObject(get("$route?demo=false",token))

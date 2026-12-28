@@ -274,3 +274,35 @@ private fun ClaimDetails(row: ClaimReview) {
     if (row.replacement != null) Text("Replaces an existing connection.")
     if (row.duplicate) Text("Possible duplicate. Review existing connections before proceeding.")
 }
+
+// Owner-only projection. A matched input is neither a stored decision nor a training outcome.
+internal fun marketInputs(payload: JSONObject): List<String> {
+    val lines = mutableListOf<String>()
+    if (!payload.isNull("ledger_unavailable")) {
+        lines += if (payload.opt("ledger_unavailable") == "ACCESS_EVENT")
+            "Historical ledger unavailable · database access required" else "Historical ledger unavailable"
+    }
+    val evidence = payload.optJSONObject("market_evidence")
+        ?: return lines + "Market inputs unavailable"
+    require(evidence.opt("identity_match") == true && evidence.opt("action") == "NO_TRADE" &&
+        evidence.opt("execution_authorized") == false && evidence.opt("training_eligible") == false)
+    val stamp = (evidence.get("as_of") as Number).toDouble()
+    require(stamp.isFinite() && stamp > 0)
+    lines += "Matched identities at ${epochLabel(stamp)} · observation only · no trade or training"
+    val groups = evidence.rows("groups")
+    if (groups.isEmpty()) lines += "No current market inputs at snapshot time"
+    for (row in groups) {
+        fun count(key: String) = (row.get(key) as Int).also { require(it in 0..8192) }
+        val up = count("up")
+        val down = count("down")
+        val neutral = count("neutral")
+        val total = up + down + neutral
+        val eligible = count("account_eligible")
+        val receipt = count("receipt_only")
+        require(eligible <= total && receipt <= total)
+        lines += listOf("provider","product","currency","basis").joinToString(" · ") { row.getString(it) } +
+            "\n$total observations · $eligible account eligible · $receipt receipt only" +
+            "\n$up up · $neutral neutral · $down down"
+    }
+    return lines
+}
