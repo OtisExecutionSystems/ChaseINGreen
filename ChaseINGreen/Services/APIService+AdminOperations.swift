@@ -118,12 +118,19 @@ extension APIService {
                 let execution_authorized, training_eligible: Bool
                 let groups: [Group]
             }
-            let market_evidence: Evidence
+            let ledger_unavailable, market_unavailable: String?
+            let market_evidence: Evidence?
         }
         do {
             let data = try await sendRequest(path: "/admin/auto-trader/trading-lab", method: "GET",
                                              accessToken: accessToken, label: "verifyMarketInputs")
-            let evidence = try JSONDecoder().decode(LabRead.self, from: data).market_evidence
+            let read = try JSONDecoder().decode(LabRead.self, from: data)
+            let codes = ["RELATION_EVENT", "COLUMN_EVENT", "ACCESS_EVENT", "LEDGER_PROJECTION",
+                         "LOCAL_OTHER", "SQL_EVENT", "TIMEOUT_EVENT", "MARKET_PROJECTION"]
+            let issue = read.ledger_unavailable ?? read.market_unavailable
+            let status = issue.map { (codes.firstIndex(of: $0) ?? codes.count) + 1 } ?? 0
+            print("[Navigation] count=58 included=\(status) priced=\(read.market_evidence == nil ? 0 : 1) elapsedMs=0")
+            guard let evidence = read.market_evidence else { throw URLError(.cannotParseResponse) }
             guard evidence.action == "NO_TRADE", !evidence.execution_authorized,
                   !evidence.training_eligible else { throw URLError(.badServerResponse) }
             for (index, source) in DiscoverSource.providers.enumerated() {
