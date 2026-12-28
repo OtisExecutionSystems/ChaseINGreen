@@ -146,6 +146,14 @@ import SwiftUI
                     }
                 }
                 #endif
+                if ProcessInfo.processInfo.arguments.contains("--verify-market-inputs") {
+                    let scoped = rows.filter { ($0.quote.eligibilityExpires ?? 0) > now && $0.quote.accountId != nil && $0.quote.connectionId != nil }
+                    let buys = scoped.filter { $0.quote.catalogSides?.contains("buy") == true }.count
+                    let sells = scoped.filter { $0.quote.catalogSides?.contains("sell_owned") == true }.count
+                    let unknown = rows.filter { $0.quote.availability == "unverified" }.count
+                    let exchange = rows.filter { $0.quote.accountSurface == "crypto_com_exchange" }.count
+                    print("[Navigation] count=\(code+80) included=\(buys) priced=\(sells) excluded=\(unknown) unpriced=\(exchange) elapsedMs=0")
+                }
                 let classified = rows.filter { $0.quote.availability != nil }.count
                 print("[Navigation] count=\(code+60) included=\(eligible) priced=\(classified) excluded=\(restricted) unpriced=\(rows.count-eligible-restricted) elapsedMs=0")
                 print("[Navigation] count=\(code+20) included=\(usable.count) priced=\(usable.filter { $0.quote.changePct != nil }.count) excluded=\(usable.filter { $0.quote.observed == nil }.count) elapsedMs=\((tick-began)*1000)")
@@ -188,7 +196,7 @@ import SwiftUI
                 failed.insert(provider)
             }
             // Wake promptly when a user selects a broker with on-demand refreshes.
-            let seconds = provider == .aqua_perps ? 120 : provider.isPublicMarket ? 4 : provider == .ibkr ? 15 : 6
+            let seconds = provider == .aqua_perps ? 120 : (provider.isPublicMarket || provider == .ibkr) ? 4 : 6
             guard !Task.isCancelled, auth.isCurrentSession(generation) else { return }
             if provider.isPublicMarket || provider == .aqua_perps {
                 do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
@@ -466,14 +474,14 @@ private struct DiscoverTile: View {
     let clock: Date
     var body: some View {
         let q = item.quote
-        let venue = DiscoverSource(rawValue: q.provider)?.title ?? q.provider
+        let venue = q.accountSurface == "crypto_com_exchange" ? "Crypto.com Exchange" : (DiscoverSource(rawValue: q.provider)?.title ?? q.provider)
         VStack(alignment: .leading, spacing: 4) {
             Text(q.symbol).font(.headline)
             HStack(spacing: 8) {
                 Text(q.price.map { $0.formatted(.number.precision(.significantDigits(2...9))) + " " + q.currency } ?? "—")
                     .foregroundStyle(.yellow)
                 if let n = q.changePct, q.price != nil,
-                   q.provider != "ibkr" || n != 0 || (q.expires ?? 0) > max(Date(), clock).timeIntervalSince1970 {
+                   q.provider != "ibkr" || (q.expires ?? 0) > max(Date(), clock).timeIntervalSince1970 {
                     Text((n > 0 ? "+" : "") + n.formatted(.number.precision(.significantDigits(1...4))) + "%")
                         .foregroundStyle(tint).bold()
                 }

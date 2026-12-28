@@ -657,7 +657,8 @@ struct MovementSnapshot: Sendable {
         var delivery, basis: String?
         var volume, received, volumeReceived: Double?
         var volumeUnit, volumeWindow: String?
-        var availability, base: String?
+        var availability, base, accountSurface: String?
+        var catalogSides: [String]?
         #if DEBUG && os(macOS)
         var eligibilityReason: String?
         #endif
@@ -674,6 +675,7 @@ struct MovementSnapshot: Sendable {
         func listingLabel(at now: Double) -> String {
             if restricted { return "Unavailable" }
             if eligible(at: now) { return "Eligible" }
+            if availability == "unverified" || availability == "account_eligible" { return "Unverified" }
             if limitOnly == true { return "Market only · Limit only" }
             if postOnly == true { return "Market only · Post only" }
             return "Market only"
@@ -682,6 +684,8 @@ struct MovementSnapshot: Sendable {
         enum CodingKeys: String, CodingKey {
             case native, symbol, currency, product, provider, price, observed, expires, delivery, basis, volume, received
             case availability, base
+            case catalogSides = "catalog_sides"
+            case accountSurface = "account_surface"
             #if DEBUG && os(macOS)
             case eligibilityReason = "eligibility_reason"
             #endif
