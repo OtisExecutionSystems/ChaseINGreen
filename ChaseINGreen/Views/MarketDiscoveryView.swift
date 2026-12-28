@@ -137,6 +137,15 @@ import SwiftUI
                 let code = 10 + (DiscoverSource.providers.firstIndex(of: provider) ?? 7)
                 let eligible = rows.filter { $0.quote.eligible(at: now) }.count
                 let restricted = rows.filter { $0.quote.restricted }.count
+                #if os(macOS)
+                if provider == .robinhood && ProcessInfo.processInfo.arguments.contains("--verify-market-inputs") {
+                    let reasons = rows.compactMap { $0.quote.eligibilityReason }
+                    let codes = ["account_unconfirmed", "product_unconfirmed", "product_status_unconfirmed", "account_review_required"]
+                    for (index, reason) in codes.enumerated() {
+                        print("[Navigation] count=\(80+index) included=\(reasons.filter { $0 == reason }.count) elapsedMs=0")
+                    }
+                }
+                #endif
                 let classified = rows.filter { $0.quote.availability != nil }.count
                 print("[Navigation] count=\(code+60) included=\(eligible) priced=\(classified) excluded=\(restricted) unpriced=\(rows.count-eligible-restricted) elapsedMs=0")
                 print("[Navigation] count=\(code+20) included=\(usable.count) priced=\(usable.filter { $0.quote.changePct != nil }.count) excluded=\(usable.filter { $0.quote.observed == nil }.count) elapsedMs=\((tick-began)*1000)")

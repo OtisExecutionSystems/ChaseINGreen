@@ -658,6 +658,9 @@ struct MovementSnapshot: Sendable {
         var volume, received, volumeReceived: Double?
         var volumeUnit, volumeWindow: String?
         var availability, base: String?
+        #if DEBUG && os(macOS)
+        var eligibilityReason: String?
+        #endif
         var eligibilityExpires: Double?
         var accountEligible, limitOnly, postOnly, cancelOnly, tradableFlag: Bool?
 
@@ -679,6 +682,9 @@ struct MovementSnapshot: Sendable {
         enum CodingKeys: String, CodingKey {
             case native, symbol, currency, product, provider, price, observed, expires, delivery, basis, volume, received
             case availability, base
+            #if DEBUG && os(macOS)
+            case eligibilityReason = "eligibility_reason"
+            #endif
             case eligibilityExpires = "eligibility_expires"
             case accountEligible = "account_eligible"
             case limitOnly = "limit_only"
