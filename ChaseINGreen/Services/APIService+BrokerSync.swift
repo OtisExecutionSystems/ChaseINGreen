@@ -1273,6 +1273,9 @@ struct KrakenOrderReadback: Decodable {
     let reconciliation_error: String?
     struct Record: Decodable {
         let section, reference, symbol, side, order_type, status: String
+        #if DEBUG && os(macOS)
+        let order_id: String?
+        #endif
         let management_blocker: String?
         let intent_id: UUID?
         let version: Int?
@@ -1544,3 +1547,42 @@ extension APIService {
         }
     }
 }
+
+#if DEBUG && os(macOS)
+extension APIService {
+    @MainActor func verifyBoundOrderReads(generation: UInt64) async {
+        let auth = AuthSessionCoordinator.shared
+        guard auth.isCurrentSession(generation), auth.capabilityProfile?.isAdmin == true,
+              let token = auth.currentAccessToken else { return }
+        do {
+            let list = try await fetchKrakenConnections(accessToken: token)
+            guard list.success, auth.isCurrentSession(generation) else { return }
+            let bound = list.connections.filter { $0.selectable && $0.bindingVerified == true }
+            print("[Navigation] count=110 included=\(bound.count) elapsedMs=0")
+            for account in bound {
+                guard !Task.isCancelled, auth.isCurrentSession(generation), auth.capabilityProfile?.isAdmin == true else { return }
+                let start = ProcessInfo.processInfo.systemUptime
+                do {
+                    let read = try await readKrakenOrders(account, generation: generation)
+                    let ms = (ProcessInfo.processInfo.systemUptime-start)*1000
+                    let sections = ["working","closed","fills"]
+                    for (index,name) in sections.enumerated() {
+                        let status = read.sections[name]
+                        let returned = status == "RETURNED" || status == "FIRST_PAGE"
+                        let n = read.records.filter { $0.section == name }.count
+                        print("[Navigation] count=\(111+index) included=\(n) priced=\(returned ? 1 : 0) excluded=\(status == "KEY_PERMISSION_MISSING" ? 1 : 0) unpriced=\(status == "FIRST_PAGE" ? 1 : 0) elapsedMs=\(ms)")
+                    }
+                    let orders = read.records.filter { $0.section == "working" || $0.section == "closed" }
+                    let fills = read.records.filter { $0.section == "fills" }
+                    let linked = fills.filter { fill in
+                        guard let id = fill.order_id, !id.isEmpty else { return false }
+                        return orders.filter { $0.reference == id && $0.symbol == fill.symbol && $0.side == fill.side }.count == 1
+                    }.count
+                    print("[Navigation] count=114 included=\(linked) priced=\(fills.count) elapsedMs=\(ms)")
+                } catch { print("[Navigation] count=115 statusCode=\((error as NSError).code) elapsedMs=0") }
+                try await Task.sleep(for: .seconds(3))
+            }
+        } catch { print("[Navigation] count=116 statusCode=\((error as NSError).code) elapsedMs=0") }
+    }
+}
+#endif

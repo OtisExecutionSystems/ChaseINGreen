@@ -751,6 +751,9 @@ struct ContentView: View {
                        user.isAdmin, !user.isBanned, canOpenTradingWorkspace,
                        discoverySession.capabilityProfile?.canUseMarketDiscovery == true {
                         Task { @MainActor in
+                            if ProcessInfo.processInfo.arguments.contains("--verify-bound-orders") {
+                                await APIService.shared.verifyBoundOrderReads(generation: generation)
+                            }
                             for _ in 0..<6 {
                                 try? await Task.sleep(for: .seconds(14))
                                 let session = AuthSessionCoordinator.shared
