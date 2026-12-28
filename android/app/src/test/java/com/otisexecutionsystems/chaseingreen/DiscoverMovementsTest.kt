@@ -32,6 +32,25 @@ class DiscoverMovementsTest {
         assertTrue(movementProblem(ApiStatus(503,0,"db_capacity")).contains("busy"))
     }
 
+    @Test fun sharedRestrictionsSurvivePriceExpiryAndRevalidateAtSelection() {
+        val body = org.json.JSONObject("""{"provider":"coinbase","execution_authority":false,"instruments":[
+            {"provider":"coinbase","native":"AAA-USD","symbol":"AAA-USD","product":"spot",
+            "currency":"USD","base":"AAA","listing_scope":"public","limit_only":true,
+            "execution_authority":false,"price":3,"received":1000,"expires":1030}]}""")
+        fun catalog(at: Long) = decodeMovements(body,"coinbase",Instant.ofEpochSecond(at))
+        val instrument = catalog(1001).prices.single().instrument()
+        assertEquals("Limit only",instrument.listingEvidence?.restriction)
+        assertEquals("AAA",instrument.listingEvidence?.base)
+        assertEquals(instrument,catalog(1031).unpriced.single())
+        val raw = body.getJSONArray("instruments").getJSONObject(0)
+        raw.put("cancel_only",true).put("limit_only",false)
+        val changed = catalog(1002).prices
+        assertEquals("Cancel only",changed.single().listingEvidence?.restriction)
+        assertNull(instrument.resolveTicket(Instant.ofEpochSecond(1030),Instant.ofEpochSecond(1002),changed,emptyList()))
+        raw.put("cancel_only",false).put("tradable_flag",false)
+        assertEquals("Trading unavailable",catalog(1002).prices.single().listingEvidence?.restriction)
+    }
+
     @Test fun marketCatalogRequiresExplicitNoExecutionAndKeepsNativeVenueSuffix() {
         val body = org.json.JSONObject("""{"provider":"crypto_com","execution_authority":false,"instruments":[
             {"provider":"crypto_com","native":"AAA_BTC@VENUE","symbol":"AAA_BTC@VENUE","product":"CCY_PAIR",

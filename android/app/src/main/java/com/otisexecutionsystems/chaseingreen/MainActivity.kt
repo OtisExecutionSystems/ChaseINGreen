@@ -2747,7 +2747,8 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                 Text("Price unavailable", color = Color.LightGray)
                 DiscoverStrip(unpriced, controls, { it.identity }) { listing ->
                     TextButton(onClick = { trade(listing) }) {
-                        Text("${listing.symbol} · — · ${marketSource(listing.provider)} · ${listing.product}")
+                        Text(listOfNotNull(listing.symbol, "—", marketSource(listing.provider), listing.product,
+                            listing.listingEvidence?.restriction).joinToString(" · "))
                     }
                 }
             }
@@ -2816,7 +2817,7 @@ private fun MovementTile(row: ScanRow, tint: Color, open: () -> Unit, firstDraw:
             withStyle(SpanStyle(color = tint, fontWeight = FontWeight.Bold)) { append(percent) }
             withStyle(SpanStyle(color = Color.LightGray, fontSize = 12.sp)) {
                 append("\n")
-                append(listOfNotNull(marketSource(row.provider), row.product, timing).joinToString(" \u00b7 "))
+                append(listOfNotNull(marketSource(row.provider), row.product, timing, row.listingEvidence?.restriction).joinToString(" \u00b7 "))
                 if (row.movement() != null) append("\n" + row.reference())
             }
         }
@@ -3100,7 +3101,8 @@ internal fun NewTradeEntry(model: ChaseModel) {
             Text("Open Aqua order draft · review only")
         }
         if (ticket != null) Text(listOfNotNull(marketSource(ticket.provider), ticket.symbol, ticket.product,
-            ticket.currency).joinToString(" · "), color = SoftGold)
+            ticket.currency, ticket.listingEvidence?.base?.let { "Base $it" },
+            ticket.listingEvidence?.restriction).joinToString(" · "), color = SoftGold)
         OutlinedTextField(symbol, { symbol = it.take(20).uppercase() }, readOnly = ticket != null, label = { Text("Symbol") }, singleLine = true,
             modifier = Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

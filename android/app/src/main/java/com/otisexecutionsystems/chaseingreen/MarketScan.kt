@@ -13,7 +13,8 @@ internal data class ScanRow(
     val asset: String? = null, val direction: String? = null, val received: Instant? = null,
     val native: String = symbol, val currency: String = "USD", val receiptOnly: Boolean = false,
     val movementAccount: String? = null, val movementConnection: String? = null,
-    val basis: String? = null, val midpoint: Boolean = false
+    val basis: String? = null, val midpoint: Boolean = false,
+    val listingEvidence: ListingEvidence? = null
 ) {
     fun current(now: Instant) = fresh && delivery != "historical" && observed <= now &&
         (received == null || observed <= received && received <= now) && now < batchExpiry && now < expires && now < observed.plusSeconds(300)

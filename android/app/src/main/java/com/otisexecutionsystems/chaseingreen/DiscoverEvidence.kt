@@ -220,10 +220,35 @@ internal fun ScanRow.matchesSide(side: String) = when (side) {
     else -> true
 }
 
+// Optional metadata from the shared movement projection. Public constraints
+// can narrow a market observation but never grant an account a trading right.
+internal data class ListingEvidence(
+    val base: String?, val scope: String?, val tradable: Boolean?, val limitOnly: Boolean?,
+    val cancelOnly: Boolean?, val postOnly: Boolean?
+) {
+    val restriction: String? = listOfNotNull(
+        "Trading unavailable".takeIf { tradable == false },
+        "Cancel only".takeIf { cancelOnly == true },
+        "Limit only".takeIf { limitOnly == true },
+        "Post only".takeIf { postOnly == true }
+    ).takeIf { it.isNotEmpty() }?.joinToString(" · ")
+}
+
+private fun JSONObject.listingEvidence(): ListingEvidence? {
+    val base = (opt("base") as? String)?.takeIf {
+        it.isNotBlank() && it.length <= 128 && it.none(Char::isISOControl)
+    }
+    val scope = (opt("listing_scope") as? String)?.takeIf { it == "public" }
+    val evidence = ListingEvidence(base, scope, opt("tradable_flag") as? Boolean,
+        opt("limit_only") as? Boolean, opt("cancel_only") as? Boolean, opt("post_only") as? Boolean)
+    return evidence.takeUnless { base == null && scope == null && it.tradable == null &&
+        it.limitOnly == null && it.cancelOnly == null && it.postOnly == null }
+}
+
 internal data class MovementInstrument(
     val provider: String, val native: String, val symbol: String, val product: String,
     val currency: String, val movementAccount: String?, val movementConnection: String?,
-    val volume: Double? = null
+    val volume: Double? = null, val listingEvidence: ListingEvidence? = null
 ) {
     val identity = listOf(provider, native, product, currency).joinToString("\u001f")
 }
@@ -234,7 +259,7 @@ internal fun MovementInstrument.matchesPerpsAccount(broker: String, account: Str
         (movementAccount == null || (movementAccount == account && movementConnection == connection))
 
 internal fun ScanRow.instrument() = MovementInstrument(requireNotNull(provider), native, symbol,
-    requireNotNull(product), currency, movementAccount, movementConnection)
+    requireNotNull(product), currency, movementAccount, movementConnection, listingEvidence = listingEvidence)
 
 internal data class MovementCatalog(val prices: List<ScanRow>, val unpriced: List<MovementInstrument> = emptyList(),
     val supplied: Int = prices.size + unpriced.size, val historical: Int = 0, val expired: Int = 0)
@@ -284,7 +309,7 @@ internal fun decodeMovements(body: org.json.JSONObject, provider: String, now: I
             if (provider == "coinbase" || provider == "robinhood") require(product == "spot")
             if (provider == "kraken") require(product == "spot" && currency == "USD")
             val volume = item.optString("volume").toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
-            val listing = MovementInstrument(provider, native, field("symbol"), product, currency, account, connection, volume)
+            val listing = MovementInstrument(provider, native, field("symbol"), product, currency, account, connection, volume, item.listingEvidence())
             if (!seen.add(listing.identity)) duplicates.add(listing.identity)
             // A valid listing survives a missing, malformed, future or stale quote.
             unpriced.add(listing)
@@ -319,7 +344,7 @@ internal fun decodeMovements(body: org.json.JSONObject, provider: String, now: I
                 basis = item.opt("basis") as? String,
                 midpoint = item.opt("delivery") == "midpoint",
                 identity = listing.identity,
-                volume = volume,
+                volume = volume, listingEvidence = listing.listingEvidence,
                 receiptOnly = receiptOnly, received = Instant.ofEpochMilli((received * 1000).toLong()))
             unpriced.removeAt(unpriced.lastIndex)
         }
