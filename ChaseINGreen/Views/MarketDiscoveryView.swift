@@ -130,7 +130,12 @@ import SwiftUI
                 let priced = rows.filter { $0.quote.price != nil }.count
                 let now = Date().timeIntervalSince1970
                 let current = rows.filter { ($0.quote.observed ?? .infinity) <= now && ($0.quote.expires ?? 0) > now }.count
+                let usable = rows.filter {
+                    $0.quote.price != nil && ($0.quote.observed ?? $0.quote.received ?? .infinity) <= now &&
+                    ($0.quote.expires ?? 0) > now && $0.quote.delivery != "historical"
+                }
                 let code = 10 + (DiscoverSource.providers.firstIndex(of: provider) ?? 7)
+                print("[Navigation] count=\(code+20) included=\(usable.count) priced=\(usable.filter { $0.quote.changePct != nil }.count) excluded=\(usable.filter { $0.quote.observed == nil }.count) elapsedMs=\((tick-began)*1000)")
                 print("[Navigation] count=\(code) included=\(rows.count) priced=\(priced) excluded=\(current) unpriced=\(rows.count-changed) elapsedMs=\((tick-began)*1000)")
                 let volumes = rows.filter { ($0.quote.volume ?? -1) >= 0 && $0.quote.volumeUnit != nil && $0.quote.volumeWindow != nil }.count
                 let historical = rows.filter { $0.quote.delivery == "historical" }.count
@@ -450,7 +455,8 @@ private struct DiscoverTile: View {
             HStack(spacing: 8) {
                 Text(q.price.map { $0.formatted(.number.precision(.significantDigits(2...9))) + " " + q.currency } ?? "—")
                     .foregroundStyle(.yellow)
-                if let n = q.changePct, q.price != nil {
+                if let n = q.changePct, q.price != nil,
+                   q.provider != "ibkr" || n != 0 || (q.expires ?? 0) > max(Date(), clock).timeIntervalSince1970 {
                     Text((n > 0 ? "+" : "") + n.formatted(.number.precision(.significantDigits(1...4))) + "%")
                         .foregroundStyle(tint).bold()
                 }

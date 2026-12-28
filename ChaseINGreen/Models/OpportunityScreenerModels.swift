@@ -723,6 +723,11 @@ struct MovementSnapshot: Sendable {
             }
             if quote.delivery == "historical" { return "Historical" }
             guard let end = quote.expires, end > now.timeIntervalSince1970 else { return "Stale" }
+            if quote.provider == "ibkr", quote.observed == nil, let received = quote.received,
+               received <= now.timeIntervalSince1970, end <= received + 15 {
+                if quote.delivery == "delayed" { return "Delayed" }
+                if quote.delivery == "snapshot" { return "Snapshot" }
+            }
             guard let time = quote.observed else { return "Time unknown" }
             guard time <= now.timeIntervalSince1970 else { return "Time unknown" }
             switch quote.delivery {
