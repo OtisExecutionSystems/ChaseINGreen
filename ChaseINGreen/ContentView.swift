@@ -746,6 +746,22 @@ struct ContentView: View {
                         discovery.measure("cold-open")
                         enterRuntime()
                     }
+                    #if os(macOS)
+                    if ProcessInfo.processInfo.arguments.contains("--verify-market-inputs"),
+                       user.isAdmin, !user.isBanned, canOpenTradingWorkspace,
+                       discoverySession.capabilityProfile?.canUseMarketDiscovery == true {
+                        Task { @MainActor in
+                            for _ in 0..<6 {
+                                try? await Task.sleep(for: .seconds(14))
+                                let session = AuthSessionCoordinator.shared
+                                guard !Task.isCancelled, session.isCurrentSession(generation),
+                                      session.capabilityProfile?.isAdmin == true,
+                                      let token = session.currentAccessToken else { return }
+                                await APIService.shared.verifyMarketInputs(accessToken: token)
+                            }
+                        }
+                    }
+                    #endif
                     // Explicit development launch destination, only after server
                     // validation. Cached and offline restore never enter here.
                     if ProcessInfo.processInfo.arguments.contains("--verify-kraken-reads"),

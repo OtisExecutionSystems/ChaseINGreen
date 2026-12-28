@@ -104,3 +104,38 @@ extension APIService {
         return try RossReview.checked(data, account: account, connection: connection)
     }
 }
+
+#if DEBUG && os(macOS)
+extension APIService {
+    func verifyMarketInputs(accessToken: String) async {
+        struct LabRead: Decodable {
+            struct Evidence: Decodable {
+                struct Group: Decodable {
+                    let provider: String
+                    let up, down, neutral, receipt_only: Int
+                }
+                let action: String
+                let execution_authorized, training_eligible: Bool
+                let groups: [Group]
+            }
+            let market_evidence: Evidence
+        }
+        do {
+            let data = try await sendRequest(path: "/admin/auto-trader/trading-lab", method: "GET",
+                                             accessToken: accessToken, label: "verifyMarketInputs")
+            let evidence = try JSONDecoder().decode(LabRead.self, from: data).market_evidence
+            guard evidence.action == "NO_TRADE", !evidence.execution_authorized,
+                  !evidence.training_eligible else { throw URLError(.badServerResponse) }
+            for (index, source) in DiscoverSource.providers.enumerated() {
+                let groups = evidence.groups.filter { $0.provider == source.rawValue }
+                let count = groups.reduce(0) { $0 + $1.up + $1.down + $1.neutral }
+                let receipts = groups.reduce(0) { $0 + $1.receipt_only }
+                print("[Navigation] count=\(50+index) included=\(count) priced=\(receipts) elapsedMs=0")
+            }
+        } catch {
+            print("[Navigation] count=59 statusCode=\((error as NSError).code) elapsedMs=0")
+        }
+        fflush(nil)
+    }
+}
+#endif
