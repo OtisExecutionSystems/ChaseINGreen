@@ -319,7 +319,10 @@ final class TradingWorkspaceViewModel: ObservableObject {
         revision: UUID,
         accessToken: String
     ) async {
+        // Keep position and account reads independent. Secondary summaries
+        // must not all contend for the same two checkouts on every selection.
         Task {
+            guard latestWorkspaceRequestID == requestID, LedgerTruthRevision.current == revision, !Task.isCancelled else { return }
             if let value = try? await AppRefreshCoordinator.shared
                 .openTrades(accessToken: accessToken),
                latestWorkspaceRequestID == requestID,
@@ -327,26 +330,15 @@ final class TradingWorkspaceViewModel: ObservableObject {
                 openTrades = value
                 updateEnrichedWorkspace(primaryResponse, key: workspaceKey)
             }
-        }
-        Task {
-            if let value = try? await AppRefreshCoordinator.shared
-                .brokerAccounts(accessToken: accessToken),
-               latestWorkspaceRequestID == requestID,
-               LedgerTruthRevision.current == revision {
-                brokerAccounts = value
-                updateEnrichedWorkspace(primaryResponse, key: workspaceKey)
-            }
-        }
-        Task {
+            guard latestWorkspaceRequestID == requestID, LedgerTruthRevision.current == revision, !Task.isCancelled else { return }
             if let value = try? await APIService.shared
-                .fetchTradingCalendar(accessToken: accessToken),
+                .fetchBrokerConnectionHealth(accessToken: accessToken),
                latestWorkspaceRequestID == requestID,
                LedgerTruthRevision.current == revision {
-                calendar = value
+                brokerHealth = value
                 updateEnrichedWorkspace(primaryResponse, key: workspaceKey)
             }
-        }
-        Task {
+            guard latestWorkspaceRequestID == requestID, LedgerTruthRevision.current == revision, !Task.isCancelled else { return }
             if let value = try? await APIService.shared
                 .fetchTradeStats(accessToken: accessToken),
                latestWorkspaceRequestID == requestID,
@@ -356,11 +348,20 @@ final class TradingWorkspaceViewModel: ObservableObject {
             }
         }
         Task {
-            if let value = try? await APIService.shared
-                .fetchBrokerConnectionHealth(accessToken: accessToken),
+            guard latestWorkspaceRequestID == requestID, LedgerTruthRevision.current == revision, !Task.isCancelled else { return }
+            if let value = try? await AppRefreshCoordinator.shared
+                .brokerAccounts(accessToken: accessToken),
                latestWorkspaceRequestID == requestID,
                LedgerTruthRevision.current == revision {
-                brokerHealth = value
+                brokerAccounts = value
+                updateEnrichedWorkspace(primaryResponse, key: workspaceKey)
+            }
+            guard latestWorkspaceRequestID == requestID, LedgerTruthRevision.current == revision, !Task.isCancelled else { return }
+            if let value = try? await APIService.shared
+                .fetchTradingCalendar(accessToken: accessToken),
+               latestWorkspaceRequestID == requestID,
+               LedgerTruthRevision.current == revision {
+                calendar = value
                 updateEnrichedWorkspace(primaryResponse, key: workspaceKey)
             }
         }

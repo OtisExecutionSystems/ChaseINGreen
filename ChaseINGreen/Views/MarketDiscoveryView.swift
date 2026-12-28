@@ -271,10 +271,15 @@ struct MarketDiscoveryView: View {
             .transaction { $0.animation = nil }
             .padding(.top, 12)
             .onAppear { feed.visible = true }
-            .onDisappear { feed.visible = false }
+            .onDisappear {
+                feed.visible = false
+                #if DEBUG
+                feed.started = nil
+                #endif
+            }
             .frame(maxWidth: 1040)
             #if DEBUG
-            .background(DiscoverDraw(feed: feed, key: controls, loaded: groups.contains { $0.kind < 3 }))
+            .background(DiscoverDraw(feed: feed, key: controls, loaded: groups.contains { $0.kind < 3 } || (feed.started?.0 == "exchange" && !batches.isEmpty)))
             #endif
         }
     }
@@ -291,25 +296,35 @@ struct MarketDiscoveryView: View {
                         .buttonStyle(.borderless)
                 }
             }
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: 8) {
-                    ForEach(group.rows.prefix(full ? group.rows.count : 10)) { item in
-                        Button {
-                            guard session.capabilityProfile?.canUseMarketDiscovery == true,
-                                  feed.owner == session.sessionGeneration,
-                                  let source = DiscoverSource(rawValue: item.quote.provider),
-                                  let latest = feed.snapshots[source] else { return }
-                            selected = [latest.up, latest.flat, latest.down, latest.unknown].lazy
-                                .compactMap { group in group.first {
-                                    $0.id == item.id && $0.quote.symbol == item.quote.symbol &&
-                                    $0.quote.currency == item.quote.currency && $0.quote.accountId == item.quote.accountId &&
-                                    $0.quote.connectionId == item.quote.connectionId
-                                } }.first
-                        } label: {
-                            DiscoverTile(item: item, tint: tint, volume: feed.order == .volume)
-                        }.buttonStyle(.plain).accessibilityIdentifier("discover-" + item.id)
-                    }
-                }.padding(.bottom, 6)
+            let items = group.rows.prefix(full ? group.rows.count : 10)
+            // One clock per strip, preserving each provider's actual expiry.
+            let now = Date()
+            let deadlines = Set(items.compactMap { item -> Date? in
+                guard let expiry = item.quote.expires, item.quote.price != nil,
+                      item.quote.delivery != "historical", expiry > now.timeIntervalSince1970 else { return nil }
+                return Date(timeIntervalSince1970: expiry)
+            })
+            TimelineView(.explicit([now] + deadlines.sorted())) { clock in
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 8) {
+                        ForEach(items) { item in
+                            Button {
+                                guard session.capabilityProfile?.canUseMarketDiscovery == true,
+                                      feed.owner == session.sessionGeneration,
+                                      let source = DiscoverSource(rawValue: item.quote.provider),
+                                      let latest = feed.snapshots[source] else { return }
+                                selected = [latest.up, latest.flat, latest.down, latest.unknown].lazy
+                                    .compactMap { group in group.first {
+                                        $0.id == item.id && $0.quote.symbol == item.quote.symbol &&
+                                        $0.quote.currency == item.quote.currency && $0.quote.accountId == item.quote.accountId &&
+                                        $0.quote.connectionId == item.quote.connectionId
+                                    } }.first
+                            } label: {
+                                DiscoverTile(item: item, tint: tint, volume: feed.order == .volume, clock: clock.date)
+                            }.buttonStyle(.plain).accessibilityIdentifier("discover-" + item.id)
+                        }
+                    }.padding(.bottom, 6)
+                }
             }
         }
     }
@@ -398,6 +413,7 @@ private struct DiscoverTile: View {
     let item: MovementSnapshot.Item
     let tint: Color
     let volume: Bool
+    let clock: Date
     var body: some View {
         let q = item.quote
         let venue = DiscoverSource(rawValue: q.provider)?.title ?? q.provider
@@ -413,14 +429,10 @@ private struct DiscoverTile: View {
             }.monospacedDigit()
             HStack(spacing: 4) {
                 Text(venue + " · " + q.product)
-                if q.price != nil {
-                    TimelineView(.explicit([Date(), Date(timeIntervalSince1970: q.expires ?? 0)].sorted())) { clock in
-                        if let note = item.freshness(max(Date(), clock.date)) {
-                            if note == "Time unknown" {
-                                Image(systemName: "clock.badge.questionmark").accessibilityLabel("Trade time unknown")
-                            } else { Text("· " + note) }
-                        }
-                    }
+                if q.price != nil, let note = item.freshness(max(Date(), clock)) {
+                    if note == "Time unknown" {
+                        Image(systemName: "clock.badge.questionmark").accessibilityLabel("Trade time unknown")
+                    } else { Text("· " + note) }
                 }
             }.font(.caption).foregroundStyle(.secondary)
             if volume, let value = item.sortableVolume {
