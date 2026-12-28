@@ -160,3 +160,29 @@ internal fun BrokerManagement(model: ChaseModel, account: BrokerAccount) {
         }
     } }
 }
+
+// Never display arbitrary transport text, identifiers or request details.
+internal class BrokerReviewConflict(val safeReason: String) : Exception()
+internal fun brokerConflict(detail: String?): String = when (detail) {
+    "Qualified economics required for confirmation limits" -> "Account risk and margin economics could not be qualified."
+    "Current risk or margin exceeds owner confirmation limit" -> "Modeled risk or margin exceeds the entered limit."
+    "Verified contract risk sensitivity required" -> "Contract risk sensitivity is unverified."
+    "Fresh broker quote required", "Fresh exact quote required", "Stale provider quote",
+    "Exact quote evidence unavailable", "Invalid spread" -> "A current broker quote is unavailable."
+    "Exact instrument evidence unavailable" -> "The broker did not verify this exact instrument."
+    "Provider full trading access required for entry preview", "Provider trading access unavailable" ->
+        "The provider did not confirm the required trading access."
+    "Verified current official account binding required", "Provider account/platform identity mismatch",
+    "Exact account/connection evidence required" -> "The selected account binding needs verification."
+    "Pending activation price remains exact", "Pending activation on invalid side" -> "Check the pending activation price and tolerance."
+    "Stop must bound entry risk", "Target on invalid side" -> "Check stop and target direction against the entry."
+    "Fresh balance and equity required" -> "Current broker balance and equity are unavailable."
+    "Stale broker state", "Incomplete broker state", "Complete positions/orders required" ->
+        "Current position or pending order evidence is incomplete."
+    "Exact active target unavailable" -> "The selected broker target is no longer available."
+    else -> when {
+        detail?.startsWith("Fresh provider evidence unavailable: RATE_LIMITED") == true -> "Provider read limit reached. Wait before checking again."
+        detail?.startsWith("Fresh provider evidence unavailable:") == true -> "Fresh provider evidence unavailable."
+        else -> "The broker review could not be verified. No order was sent."
+    }
+}

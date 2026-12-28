@@ -116,6 +116,21 @@ internal class ChaseApi {
                 401 -> throw Unauthorized()
                 403 -> throw AccessDenied()
                 else -> {
+                    if (status == 409 && path.startsWith("$MANAGEMENT/")) {
+                        val reason = runCatching {
+                            connection.errorStream?.bufferedReader()?.use { reader ->
+                                val text = CharArray(1024)
+                                var size = 0
+                                while (size < text.size) {
+                                    val n = reader.read(text,size,text.size-size)
+                                    if (n <= 0) break
+                                    size += n
+                                }
+                                if (size in 1 until text.size) JSONObject(String(text,0,size)).optString("detail") else null
+                            }
+                        }.getOrNull()
+                        throw BrokerReviewConflict(brokerConflict(reason))
+                    }
                     val failure = if (status == 503 &&
                         path.startsWith("$DISCOVER_MARKET/movements?")) runCatching {
                         connection.errorStream?.use { stream ->

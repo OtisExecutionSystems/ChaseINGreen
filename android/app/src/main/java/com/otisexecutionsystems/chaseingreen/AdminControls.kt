@@ -185,6 +185,7 @@ internal suspend fun <T> fetchEvidence(onFailure: (String) -> Unit, read: suspen
         onFailure(when (e) {
             is AccessDenied -> "Access denied."
             is Unauthorized -> "Session expired. Refresh access."
+            is BrokerReviewConflict -> "Broker review blocked (HTTP 409) · ${e.safeReason}"
             is ApiStatus -> "Evidence unavailable (HTTP ${e.code})."
             is java.io.IOException -> "Connection interrupted."
             else -> "Evidence could not be verified."

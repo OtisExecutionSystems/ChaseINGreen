@@ -114,4 +114,12 @@ class AccountEvidenceTest {
         val exchange = item.copy(listingEvidence=item.listingEvidence.copy(surface="crypto_com_exchange"))
         assertNull(item.resolveTicket(end,now,emptyList(),listOf(exchange)))
     }
+
+    @Test fun conflictsAreClassifiedWithoutDisplayingPrivateDetail() {
+        assertTrue(brokerConflict("Current risk or margin exceeds owner confirmation limit").contains("exceeds"))
+        assertTrue(brokerConflict("Qualified economics required for confirmation limits").contains("economics"))
+        assertTrue(brokerConflict("Fresh provider evidence unavailable: RATE_LIMITED (private)").contains("limit"))
+        assertFalse(brokerConflict("Fresh provider evidence unavailable: private").contains("private"))
+        assertEquals(brokerConflict(null),brokerConflict("private"))
+    }
 }
