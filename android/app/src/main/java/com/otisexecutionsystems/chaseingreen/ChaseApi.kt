@@ -115,7 +115,7 @@ internal class ChaseApi {
                 401 -> throw Unauthorized()
                 403 -> throw AccessDenied()
                 else -> {
-                    val failure = if (BuildConfig.DISCOVER_ACCEPTANCE && status == 503 &&
+                    val failure = if (status == 503 &&
                         path.startsWith("$DISCOVER_MARKET/movements?")) runCatching {
                         connection.errorStream?.use { stream ->
                             val bytes = ByteArray(512)
@@ -561,7 +561,14 @@ internal class ChaseApi {
         require(provider in movementProviders)
         val foreground = if (provider in foregroundProviders && selected) "&selected=true" else ""
         val raw = get("$DISCOVER_MARKET/movements?provider=$provider$foreground", token)
-        decodeMovements(JSONObject(raw), provider, java.time.Instant.now())
+        val body = JSONObject(raw)
+        val wait = movementWaitMs(body, provider, java.time.Instant.now().seconds())
+        if (wait > 0) {
+            if (BuildConfig.DISCOVER_ACCEPTANCE) android.util.Log.i("CigDiscoverQA",
+                "clockProvider=$provider receiptWaitMs=$wait")
+            kotlinx.coroutines.delay(wait)
+        }
+        decodeMovements(body, provider, java.time.Instant.now())
     }
 
     suspend fun scan(token: String): DiscoverBatch = withContext(Dispatchers.Default) {

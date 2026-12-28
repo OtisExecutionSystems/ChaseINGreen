@@ -5,6 +5,33 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiscoverMovementsTest {
+    @Test fun freshBrokerBasisIsRequiredForNeutral() {
+        fun catalog(delivery: String, basis: String, value: String, now: Long = 101) =
+            decodeMovements(org.json.JSONObject("""{"provider":"ibkr","execution_authority":false,"instruments":[
+              {"provider":"ibkr","native":"42","symbol":"XYZ","product":"STK","currency":"USD",
+               "execution_authority":false,"price":13,"received":100,"expires":115,"delivery":"$delivery",
+               "basis":"$basis","change_pct":$value}]}"""), "ibkr", Instant.ofEpochSecond(now))
+        assertEquals(Movement.FLAT,catalog("snapshot","ibkr_prior_close","0").prices.single().movement())
+        assertNull(catalog("snapshot","ibkr_prior_close","null").prices.single().movement())
+        assertNull(catalog("delayed","ibkr_prior_close","0").prices.single().movement())
+        assertNull(catalog("snapshot","previous_observation","0").prices.single().movement())
+        assertEquals(Movement.DOWN,catalog("delayed","ibkr_prior_close","-1").prices.single().movement())
+        for (old in listOf(catalog("historical","prior_session_close","0"),
+            catalog("snapshot","ibkr_prior_close","0",115))) {
+            assertTrue(old.prices.isEmpty())
+            assertEquals("42",old.unpriced.single().native)
+            assertNotNull(old.availabilityIssue("ibkr"))
+        }
+    }
+
+    @Test fun distinguishNoFeedFromRejectedRowsAndAuthorization() {
+        assertTrue(MovementCatalog(emptyList()).availabilityIssue("aqua_perps")!!.contains("Aqua Perps"))
+        assertTrue(MovementCatalog(emptyList(),supplied=1).availabilityIssue("ibkr")!!.contains("validation"))
+        assertTrue(movementProblem(AccessDenied()).contains("denied"))
+        assertTrue(movementProblem(ApiStatus(429)).contains("limited"))
+        assertTrue(movementProblem(ApiStatus(503,0,"db_capacity")).contains("busy"))
+    }
+
     @Test fun shadowEvidenceRequiresExplicitLinkageAndMatchingEpisode() {
         val id = java.util.UUID.randomUUID()
         val data = org.json.JSONObject("""{"episode":"$id","mode":"SHADOW","auto_trader":false,"markers":[],"incomplete":false}""")

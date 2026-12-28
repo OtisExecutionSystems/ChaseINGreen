@@ -36,6 +36,18 @@ class DiscoverContractTest {
         .put("market_data",JSONArray().put(ticker().put("native","X")))
     private fun rejects(block: () -> Unit) = assertTrue(runCatching(block).isFailure)
 
+    @Test fun unheldSnapshotCountsOnlyWhileValidAndReadOnly() {
+        val key = binding.copy(key=binding.key.copy(broker="ibkr"))
+        val quote = JSONObject("""{"provider":"ibkr","native":"123","price":10,"received":995,
+            "expires":1010,"execution_authority":false,"executable":false,"delivery":"snapshot"}""")
+        val data = account().put("provider","ibkr").put("catalog",JSONArray().put(quote))
+            .put("market_data",JSONArray())
+        assertEquals(1010.0, decodeAccount(data,key,1000.0).contracts["123"])
+        assertTrue(decodeAccount(data,key,1010.0).contracts.isEmpty())
+        quote.put("executable",true)
+        assertTrue(decodeAccount(data,key,1000.0).contracts.isEmpty())
+    }
+
     @Test fun venueOnlyBatchAndCatalogOnlyAreValid() {
         val result = ChaseApi().decodeMarket(batch(),at)
         assertEquals("kraken",result.rows.single().provider)

@@ -18,6 +18,7 @@ internal fun ScanRow.movement(): Movement? {
 }
 
 internal fun ScanRow.reference() = when {
+    basis == "ibkr_prior_close" -> "From prior close"
     basis == "previous_observation" -> "From previous observation"
     provider == "kraken" && product == "spot" -> "From UTC open"
     basis == "24h" -> "24h"

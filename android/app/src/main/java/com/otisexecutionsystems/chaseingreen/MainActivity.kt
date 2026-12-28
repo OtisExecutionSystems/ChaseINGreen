@@ -981,6 +981,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         private set
     val movementCache = mutableStateMapOf<String, List<ScanRow>>()
     val movementLoading = mutableStateMapOf<String, Boolean>()
+    val movementIssues = mutableStateMapOf<String, String>()
     val movementRetry = mutableMapOf<String, Long>()
     private var movementScope = Job()
     private var spotReferences = SpotReferences()
@@ -1071,6 +1072,8 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                                 !ChaseAccessPolicy.discovery(customer)) return@providerRead
                             val now = Instant.now()
                             val rows = if (source == "robinhood") spotReferences.apply(catalog, now) else catalog.prices
+                            val issue = catalog.availabilityIssue(source)
+                            if (issue == null) movementIssues.remove(source) else movementIssues[source] = issue
                             unpricedCache[source] = now.plusSeconds(30) to catalog.unpriced
                             movementCache[source] = rows
                             movementArrival = now
@@ -1079,12 +1082,16 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                             if (BuildConfig.DISCOVER_ACCEPTANCE) android.util.Log.i("CigDiscoverQA",
                                 "provider=$source catalog=${rows.size + catalog.unpriced.size} current=${rows.size} " +
                                 "changes=${rows.count { it.movement() != null }} volume=${rows.count { it.volume != null }} requestMs=${elapsed()-start} " +
-                                "receiptOnly=${rows.count { it.receiptOnly }} " +
+                                "supplied=${catalog.supplied} historical=${catalog.historical} expired=${catalog.expired} " +
+                                "flat=${rows.count { it.movement() == Movement.FLAT }} receiptOnly=${rows.count { it.receiptOnly }} " +
                                 "oldestObservationMs=${rows.filterNot { it.receiptOnly }.maxOfOrNull { now.toEpochMilli()-it.observed.toEpochMilli() }}")
                         } catch (cancel: CancellationException) { throw cancel }
                         catch (error: Unauthorized) { throw error }
                         catch (error: Exception) {
                             if (session === movementScope) {
+                                movementIssues[source] = movementProblem(error)
+                                if (BuildConfig.DISCOVER_ACCEPTANCE) android.util.Log.i("CigDiscoverQA",
+                                    "provider=$source failure=${error.javaClass.simpleName}")
                                 if (error is AccessDenied) {
                                     if (source == "robinhood") spotReferences = SpotReferences()
                                     indexes.remove(source)
@@ -1121,6 +1128,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         movementScope.cancel()
         movementScope = Job()
         movementTicket = null
+        movementIssues.clear()
         unpricedCache.clear()
         spotReferences = SpotReferences()
         movementArrival = Instant.EPOCH
@@ -2559,14 +2567,16 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
     val sources = remember(provider) { movementProviders.filter { provider == "All" || marketSource(it) == provider } }
     val loading = sources.any { model.movementLoading[it] == true }
     val listings by remember(owner, sources) { derivedStateOf {
+        // Use the exact cutoff used by the priced index, even between clock ticks.
+        val clock = maxOf(now, model.movementArrival)
         sources.flatMap {
             // Only public listing names may survive a transient refresh failure. Quotes and
             // account-bound instruments retain their own strict validity checks.
             val catalog = model.unpricedCache[it]?.takeIf { cached ->
-                now < cached.first || (it in publicCatalogs && now < cached.first.plusSeconds(270))
+                clock < cached.first || (it in publicCatalogs && clock < cached.first.plusSeconds(270))
             }
-            if (catalog == null) emptyList() else (if (now < catalog.first) catalog.second else catalog.second.filter { item -> item.movementAccount == null }.map { item -> item.copy(volume = null) }) +
-                model.movementCache[it].orEmpty().filter { row -> row.expires <= now && (now < catalog.first || row.movementAccount == null) }.map { row -> row.instrument() }
+            if (catalog == null) emptyList() else (if (clock < catalog.first) catalog.second else catalog.second.filter { item -> item.movementAccount == null }.map { item -> item.copy(volume = null) }) +
+                model.movementCache[it].orEmpty().filter { row -> !row.current(clock) && (clock < catalog.first || row.movementAccount == null) }.map { row -> row.instrument() }
         }
     } }
     var sort by androidx.compose.runtime.saveable.rememberSaveable(owner) { mutableStateOf(DiscoverSort.Movement) }
@@ -2657,10 +2667,29 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                     }, label = { Text(value) })
                 }
             }
-            if (query.isNotEmpty() && !loading && listingBands.isEmpty() && bands.values.all { it.isEmpty() })
-                Text("No matching ticker", color = Color.LightGray)
-            if (loading && noPrices) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (!loading && noPrices) Text("No current prices available.", color = Color.LightGray)
+            val priced = ordered.values.sumOf { it.size }
+            val total = priced + listings.size
+            val moving = priced - ordered[null].orEmpty().size
+            val issues = sources.mapNotNull { source ->
+                val message = model.movementIssues[source] ?: return@mapNotNull null
+                if (sources.size == 1) message else marketSource(source)
+            }
+            val detail = if (sources.size == 1) issues.firstOrNull()
+                else if (issues.isEmpty()) null else "Check " + issues.joinToString()
+            val coverage = when {
+                total > 0 -> "$total listed · $priced priced · $moving with movement"
+                detail != null -> null
+                loading -> "Loading $provider listings…"
+                else -> "Catalog expired. Refresh to check availability."
+            }
+            Text(listOfNotNull(coverage, detail).joinToString(" · "), color = Color.LightGray, fontSize = 12.sp)
+            if (total > 0 && query.isNotEmpty() && listingBands.isEmpty() && bands.values.all { it.isEmpty() })
+                Text("No matching ticker. Clear search to see all listings.", color = Color.LightGray)
+            else if (total > 0 && side != "Both" && listingBands.values.all { it.isEmpty() } &&
+                bands[null].orEmpty().values.all { it.isEmpty() } &&
+                bands[if (side == "Long") Movement.UP else Movement.DOWN].orEmpty().values.all { it.isEmpty() })
+                Text("No $side matches. Select Both to see all directions.", color = Color.LightGray)
+            if (loading && total == 0) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         for (rank in 0..(if (query.isEmpty()) 0 else 2)) {
             val unpriced = listingBands[rank].orEmpty()
@@ -2668,7 +2697,7 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
             Movement.entries.forEach { group ->
                 if (side == "Long" && group != Movement.UP || side == "Short" && group != Movement.DOWN) return@forEach
                 val rows = bands[group]?.get(rank).orEmpty()
-                if (rows.isEmpty() && (query.isNotEmpty() || unknown.isNotEmpty() || unpriced.isNotEmpty())) return@forEach
+                if (rows.isEmpty() && (noPrices || query.isNotEmpty() || unknown.isNotEmpty() || unpriced.isNotEmpty())) return@forEach
                 val tint = when (group) {
                     Movement.UP -> Success
                     Movement.FLAT -> Color.LightGray
@@ -2740,7 +2769,9 @@ private fun MovementTile(row: ScanRow, tint: Color, open: () -> Unit, firstDraw:
     val time = remember(row.observed, row.receiptOnly) {
         if (row.receiptOnly) "" else movementTime.format(row.observed.atZone(java.time.ZoneId.systemDefault()))
     }
-    val timing = if (row.receiptOnly) null else when (row.delivery) {
+    val timing = if (row.receiptOnly && row.provider == "ibkr") {
+        if (row.delivery == "delayed") "Delayed" else "Snapshot"
+    } else if (row.receiptOnly) null else when (row.delivery) {
         "delayed" -> "Delayed · $time"
         "informational" -> "Ref · $time"
         else -> "As of $time"
