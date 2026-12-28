@@ -102,6 +102,7 @@ internal class ChaseApi {
             status = connection.responseCode
             if (BuildConfig.DISCOVER_ACCEPTANCE) {
                 val op = when (path.substringBefore('?')) {
+                    "$DISCOVER_MARKET/movements" -> "movements " + path.substringAfter("provider=").substringBefore("&").takeIf { it in movementProviders }
                     DISCOVER_MARKET -> "market"
                     "$DISCOVER_MARKET/account" -> "selected"
                     else -> null
@@ -568,7 +569,16 @@ internal class ChaseApi {
                 "clockProvider=$provider receiptWaitMs=$wait")
             kotlinx.coroutines.delay(wait)
         }
-        decodeMovements(body, provider, java.time.Instant.now())
+        val catalog = decodeMovements(body, provider, java.time.Instant.now())
+        if (BuildConfig.DISCOVER_ACCEPTANCE && provider in publicCatalogs) {
+            // Compare public metadata sets without writing individual searches or account identifiers.
+            val keys = (catalog.prices.map { it.instrument() } + catalog.unpriced)
+                .map { it.identity + "\u001f" + it.symbol }.sorted().joinToString("\n")
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(keys.toByteArray())
+            android.util.Log.i("CigDiscoverQA", "public=$provider digest=" +
+                digest.joinToString("") { "%02x".format(it) })
+        }
+        catalog
     }
 
     suspend fun scan(token: String): DiscoverBatch = withContext(Dispatchers.Default) {
@@ -651,6 +661,13 @@ internal class ChaseApi {
         val matched = raw.opt("account_id") == binding.key.id && raw.opt("connection_id") == binding.key.connection &&
             raw.opt("provider") == binding.key.broker
         if (BuildConfig.DISCOVER_ACCEPTANCE) {
+            if (matched) {
+                val products = raw.optJSONArray("catalog")
+                val flags = List(products?.length() ?: 0) { products?.optJSONObject(it)?.opt("api_tradable") }
+                android.util.Log.i("CigDiscoverQA", "scope=${binding.key.broker} catalog=${products?.length()} " +
+                    "apiTrue=${flags.count { it == true }} apiFalse=${flags.count { it == false }} " +
+                    "noTrade=${raw.opt("action") == "NO_TRADE"}")
+            }
             val available = raw.opt("available") as? Boolean
             val reason = if (raw.opt("reason") == "stale_or_incomplete") "stale_or_incomplete" else "unspecified"
             val now = java.time.Instant.now()

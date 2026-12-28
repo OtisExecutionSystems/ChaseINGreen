@@ -2566,6 +2566,17 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
     val providers = remember { listOf("All") + movementProviders.map(::marketSource) }
     val sources = remember(provider) { movementProviders.filter { provider == "All" || marketSource(it) == provider } }
     val loading = sources.any { model.movementLoading[it] == true }
+    // Internal acceptance only. Reuse the authorized selected account, never choose another account.
+    if (BuildConfig.DISCOVER_ACCEPTANCE) {
+        val selected = discoverBinding(model.brokers.orEmpty(), model.selectedBroker, owner)
+        LaunchedEffect(selected, provider) {
+            if (selected != null && selected.key.broker == sources.singleOrNull()) {
+                try { model.readSelected(selected) }
+                catch (cancel: CancellationException) { throw cancel }
+                catch (_: Exception) { android.util.Log.i("CigDiscoverQA", "scopeRead=unavailable") }
+            }
+        }
+    }
     val listings by remember(owner, sources) { derivedStateOf {
         // Use the exact cutoff used by the priced index, even between clock ticks.
         val clock = maxOf(now, model.movementArrival)
@@ -2603,6 +2614,21 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
     }
     val listingBands = remember(alphabetical, query) {
         tickerBands(alphabetical,query) { tickerRank(query,it.symbol,it.native) }
+    }
+    val priced = ordered.values.sumOf { it.size }
+    val matching = listingBands.values.sumOf { it.size }
+    val matched = matching + bands.values.sumOf { group -> group.values.sumOf { it.size } }
+    val visible = matching + bands.entries.sumOf { (group, byRank) ->
+        if (group == null || side == "Both" || (side == "Long" && group == Movement.UP) ||
+            (side == "Short" && group == Movement.DOWN)) byRank.values.sumOf { it.size } else 0
+    }
+    if (BuildConfig.DISCOVER_ACCEPTANCE) {
+        LaunchedEffect(provider, model.movementArrival, visible, side, sort, query) {
+            val age = sources.mapNotNull { model.unpricedCache[it]?.first }
+                .minOrNull()?.let { System.currentTimeMillis() - it.minusSeconds(30).toEpochMilli() }
+            android.util.Log.i("CigDiscoverQA", "view=$provider priced=$priced unpriced=${listings.size} " +
+                "matched=$matched visible=$visible oldestCatalogMs=$age")
+        }
     }
     fun trade(instrument: MovementInstrument) {
         if (model.customer?.userId != owner || !ChaseAccessPolicy.discovery(model.customer)) return
@@ -2667,7 +2693,6 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                     }, label = { Text(value) })
                 }
             }
-            val priced = ordered.values.sumOf { it.size }
             val total = priced + listings.size
             val moving = priced - ordered[null].orEmpty().size
             val issues = sources.mapNotNull { source ->
@@ -2682,7 +2707,7 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                 loading -> "Loading $provider listings…"
                 else -> "Catalog expired. Refresh to check availability."
             }
-            Text(listOfNotNull(coverage, detail).joinToString(" · "), color = Color.LightGray, fontSize = 12.sp)
+            Text(listOfNotNull(coverage, detail, if (total > 0) "Market data only · trading access unverified" else null).joinToString(" · "), color = Color.LightGray, fontSize = 12.sp)
             if (total > 0 && query.isNotEmpty() && listingBands.isEmpty() && bands.values.all { it.isEmpty() })
                 Text("No matching ticker. Clear search to see all listings.", color = Color.LightGray)
             else if (total > 0 && side != "Both" && listingBands.values.all { it.isEmpty() } &&
@@ -3054,7 +3079,8 @@ internal fun NewTradeEntry(model: ChaseModel) {
         Text("Quick Trade Entry", color = SoftGold, fontSize = 27.sp, fontWeight = FontWeight.Black)
         ChaseCard {
             Text("Manual trade journal", color = SoftGold, fontWeight = FontWeight.Bold)
-            Text("This records a trade in ChaseINGreen. It does not send a broker order.", color = Color.LightGray)
+            Text(if (ticket != null) "Market data only · trading access unverified. Journal entries never send orders."
+                else "This records a trade in ChaseINGreen. It does not send a broker order.", color = Color.LightGray)
         }
         Box {
             OutlinedButton(onClick = { accountMenu = true }) {

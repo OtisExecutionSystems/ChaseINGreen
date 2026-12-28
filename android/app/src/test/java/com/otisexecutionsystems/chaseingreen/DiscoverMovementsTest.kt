@@ -32,6 +32,23 @@ class DiscoverMovementsTest {
         assertTrue(movementProblem(ApiStatus(503,0,"db_capacity")).contains("busy"))
     }
 
+    @Test fun marketCatalogRequiresExplicitNoExecutionAndKeepsNativeVenueSuffix() {
+        val body = org.json.JSONObject("""{"provider":"crypto_com","execution_authority":false,"instruments":[
+            {"provider":"crypto_com","native":"AAA_BTC@VENUE","symbol":"AAA_BTC@VENUE","product":"CCY_PAIR",
+            "currency":"BTC","execution_authority":false}]}""")
+        fun catalog() = decodeMovements(body,"crypto_com",Instant.ofEpochSecond(1001))
+        val item = catalog().unpriced.single()
+        assertEquals("AAA_BTC@VENUE",item.native)
+        assertEquals("BTC",item.currency)
+        val raw = body.getJSONArray("instruments").getJSONObject(0)
+        raw.put("execution_authority",true)
+        assertTrue(catalog().unpriced.isEmpty())
+        raw.remove("execution_authority")
+        assertTrue(catalog().unpriced.isEmpty())
+        body.put("execution_authority",true)
+        assertTrue(runCatching { catalog() }.isFailure)
+    }
+
     @Test fun shadowEvidenceRequiresExplicitLinkageAndMatchingEpisode() {
         val id = java.util.UUID.randomUUID()
         val data = org.json.JSONObject("""{"episode":"$id","mode":"SHADOW","auto_trader":false,"markers":[],"incomplete":false}""")
