@@ -17,6 +17,7 @@ internal enum class ReviewSection(val label: String, val path: String) {
     ENROLLMENT("Pending Actions", "/ibkr/enrollment/requests"),
     ACTIVITY("Recent broker activity", "/admin/auto-trader/broker-evidence"),
     OBSERVATIONS("Selected trade viewer", "/admin/auto-trader/trade-observations"),
+    SHADOW("OES Scanner · shadow history", "/admin/auto-trader/shadow-trades"),
     REPLAY("Episode history", "/admin/auto-trader/trading-lab/episodes")
 }
 
@@ -67,6 +68,21 @@ internal fun reviewPage(section: ReviewSection, data: JSONObject): ReviewPage = 
         }
         ReviewPage(listOf("Stored observations · no live transport") + events.ifEmpty { listOf("No recorded observations.") })
     }
+    ReviewSection.SHADOW -> {
+        data.requireShadow()
+        val episodes = data.rows("trades").map { trade ->
+            trade.requireShadow()
+            val context = trade.getJSONObject("context")
+            Episode(UUID.fromString(trade.getString("id")),
+                listOf("venue","instrument","direction","status","freshness").joinToString(" · ") { context.display(it) } +
+                    "\n" + trade.display("decision_at"))
+        }
+        ReviewPage(listOf(when {
+            episodes.isEmpty() -> "No shadow episodes returned."
+            data.optBoolean("truncated") -> "Recent simulations only · older episodes omitted"
+            else -> "Recorded simulations · no orders"
+        }), episodes = episodes)
+    }
     ReviewSection.REPLAY -> {
         require(data.opt("execution_authorized") == false)
         val episodes = data.rows("episodes").map { row ->
@@ -78,6 +94,27 @@ internal fun reviewPage(section: ReviewSection, data: JSONObject): ReviewPage = 
             else -> "Recorded shadow decisions · simulated only"
         }),episodes = episodes)
     }
+}
+
+private fun JSONObject.requireShadow() {
+    require(opt("mode") == "SHADOW" && opt("auto_trader") == false)
+}
+
+internal fun shadowTimeline(data: JSONObject, id: UUID): ReviewPage {
+    data.requireShadow()
+    require(data.getString("episode") == id.toString())
+    val older = if (data.isNull("next_before")) null else UUID.fromString(data.getString("next_before")).toString()
+    val source = when (data.optString("source_linkage")) {
+        "LINKED" -> "Linked scanner evidence"
+        "NOT_IN_THIS_PAGE" -> "Load earlier events to check the scanner link"
+        else -> "Scanner link unavailable"
+    }
+    val status = source + if (data.opt("incomplete") == false) "" else " · incomplete history"
+    val events = data.rows("markers").map {
+        listOf(it.display("at"), it.display("kind"), it.display("price")).joinToString(" · ") +
+            "\n" + it.display("reason")
+    }
+    return ReviewPage(listOf(status) + events, cursor = older)
 }
 
 internal fun rossEvidence(data: JSONObject, row: RegistryRow): List<String> {
@@ -141,6 +178,8 @@ internal fun OperationsReviews(model: ChaseModel, sections: List<ReviewSection> 
     var page by remember { mutableStateOf<ReviewPage?>(null) }
     var cursor by remember { mutableStateOf<String?>(null) }
     var episode by remember { mutableStateOf<Episode?>(null) }
+    var before by remember { mutableStateOf<String?>(null) }
+    var older by remember { mutableStateOf<String?>(null) }
     var frames by remember { mutableStateOf<List<String>>(emptyList()) }
     var index by remember { mutableIntStateOf(0) }
     var playing by remember { mutableStateOf(false) }
@@ -150,7 +189,7 @@ internal fun OperationsReviews(model: ChaseModel, sections: List<ReviewSection> 
     fun back() {
         when {
             decision != null -> decision = null
-            episode != null -> { episode = null; playing = false; frames = emptyList(); index = 0; error = null }
+            episode != null -> { episode = null; before = null; older = null; playing = false; frames = emptyList(); index = 0; error = null }
             else -> screen = null
         }
     }
@@ -163,8 +202,13 @@ internal fun OperationsReviews(model: ChaseModel, sections: List<ReviewSection> 
         loading = false
     }
     episode?.let { selected ->
-        LaunchedEffect(selected) {
-            fetchEvidence({ error = it }) { model.adminEvidence { api,token -> api.replay(token,selected.id) } }?.let { frames = it }
+        LaunchedEffect(selected,before) {
+            if (section == ReviewSection.SHADOW) {
+                val cursorId = before
+                fetchEvidence({ error = it }) {
+                    model.adminEvidence { api,token -> api.shadowHistory(token,selected.id,cursorId) }
+                }?.let { frames = it.lines; older = it.cursor?.takeUnless { value -> value == cursorId } }
+            } else fetchEvidence({ error = it }) { model.adminEvidence { api,token -> api.replay(token,selected.id) } }?.let { frames = it }
         }
     }
     LaunchedEffect(playing) {
@@ -190,7 +234,14 @@ internal fun OperationsReviews(model: ChaseModel, sections: List<ReviewSection> 
                     Text(if (action.second) "Approve this machine enrollment?" else "Reject this request?")
                     ClaimDetails(action.first)
                 } else if (episode != null) {
-                    if (frames.isNotEmpty()) item {
+                    if (section == ReviewSection.SHADOW) {
+                        items(frames) { Text(it); HorizontalDivider() }
+                        older?.let { next -> item {
+                            TextButton({
+                                before = next; older = null; frames = emptyList(); error = null
+                            }) { Text("Earlier events") }
+                        } }
+                    } else if (frames.isNotEmpty()) item {
                         Text("Simulated · step ${index+1} of ${frames.size}")
                         Row {
                             TextButton({ playing = false; index-- }, enabled = index > 0) { Text("Prev") }

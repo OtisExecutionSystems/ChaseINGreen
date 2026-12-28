@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.dp
 
 /** Apple official ticket structure, staged locally. Provider preview and submission are intentionally absent. */
 @Composable
-internal fun OfficialOrderDraftPane(model: ChaseModel, account: BrokerAccount, initialSymbol: String, onManual: () -> Unit) {
+internal fun OfficialOrderDraftPane(model: ChaseModel, account: BrokerAccount, initialSymbol: String, fixedInstrument: Boolean, onManual: () -> Unit) {
     var symbol by remember(account.id) { mutableStateOf(initialSymbol) }
     var side by remember(account.id) { mutableStateOf("BUY") }
     var orderType by remember(account.id) { mutableStateOf("MARKET") }
@@ -33,8 +33,8 @@ internal fun OfficialOrderDraftPane(model: ChaseModel, account: BrokerAccount, i
         Text("Aqua manual order ticket · review only", color = Color(0xFFFAD67A))
         Text("Selected account: ${safeAccountLabel(account.displayName ?: account.name)}")
         Text("Exact account and connection scope retained. Copy Trader is off.", color = Color.LightGray)
-        OutlinedTextField(symbol, { symbol = it.take(32).uppercase() }, label = { Text("Instrument") }, singleLine = true)
-        if (ChaseAccessPolicy.internal(model.customer) && model.selectedBroker == account.key() && account.aquaEligible(model.customer?.userId)) {
+        OutlinedTextField(symbol, { symbol = it.take(32).uppercase() }, readOnly = fixedInstrument, label = { Text("Instrument") }, singleLine = true)
+        if (!fixedInstrument && ChaseAccessPolicy.internal(model.customer) && model.selectedBroker == account.key() && account.aquaEligible(model.customer?.userId)) {
             val now by produceState(java.time.Instant.now(), account.key()) {
                 while (true) { value = java.time.Instant.now(); kotlinx.coroutines.delay(1000) }
             }

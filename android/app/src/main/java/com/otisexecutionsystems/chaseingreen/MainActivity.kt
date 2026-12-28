@@ -32,6 +32,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.sync.withPermit
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.sync.withPermit
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.clip
@@ -1017,6 +1020,9 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
             if (field != value) foregroundRead = false
             field = value
         }
+    // Public feeds release their database slot before upstream I/O. Avoid a burst
+    // of four simultaneous owner-scoped reads against the shared service.
+    private val privateReads = kotlinx.coroutines.sync.Semaphore(2)
     private var foregroundRead = false
 
     fun loadMovements(only: String? = null, force: Boolean = false) {
@@ -1047,16 +1053,17 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                         }
                     }
                     // Start public snapshots before the slower owner-bound reads.
-                    due.sortedBy { it !in listOf("kraken", "crypto_com", "coinbase") }.forEach { source -> launch providerRead@{
+                    due.sortedBy { if (it in publicCatalogs) 0 else if (it == visibleBroker) 1 else 2 }.forEach { source -> launch providerRead@{
                         val start = elapsed()
                         try {
                             val catalog = try {
                                 val foreground = source == visibleBroker
                                 if (foreground) foregroundRead = true
-                                api.movements(token, source, foreground)
+                                if (source in publicCatalogs) api.movements(token, source, foreground)
+                                else privateReads.withPermit { api.movements(token, source, foreground) }
                             } catch (error: ApiStatus) {
                                 if (BuildConfig.DISCOVER_ACCEPTANCE) android.util.Log.i("CigDiscoverQA",
-                                    "provider=$source http=${error.code} requestMs=${elapsed()-start}")
+                                    "provider=$source http=${error.code} failure=${error.failure} requestMs=${elapsed()-start}")
                                 if (error.code != 404) throw error
                                 MovementCatalog(legacy.await()[source]?.takeIf { it.isNotEmpty() } ?: throw error)
                             }
@@ -1088,7 +1095,11 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                                 }
                                 val status = error as? ApiStatus
                                 movementRetry[source] = elapsed() + maxOf(status?.retryMs ?: 0L,
-                                    if (status?.code in listOf(404,422)) 120000L else 30000L)
+                                    when {
+                                        status?.code in listOf(404,422) -> 120000L
+                                        status?.code == 503 && source in publicCatalogs -> 10000L
+                                        else -> 30000L
+                                    })
                             }
                         } finally {
                             if (session === movementScope) movementLoading.remove(source)
@@ -2754,9 +2765,29 @@ private fun MovementTile(row: ScanRow, tint: Color, open: () -> Unit, firstDraw:
             }
         }
     }
-    BasicText(text, Modifier.then(measure).widthIn(min = 140.dp).clip(RoundedCornerShape(12.dp))
-        .background(Surface).clickable(onClick = open).padding(horizontal = 12.dp, vertical = 8.dp),
-        style = LocalTextStyle.current)
+    // Keep a pressed card across price ticks, cancel it on account or contract replacement.
+    androidx.compose.runtime.key(row.identity, row.symbol, row.movementAccount, row.movementConnection) {
+        val pressed = remember { arrayOfNulls<ScanRow>(1) }
+        val probe = if (!BuildConfig.DISCOVER_ACCEPTANCE) Modifier else Modifier.pointerInput(row) {
+            awaitPointerEventScope {
+                while (true) {
+                    val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    if (event.changes.any { it.pressed && !it.previousPressed }) pressed[0] = row
+                }
+            }
+        }
+        BasicText(text, Modifier.then(measure).then(probe).widthIn(min = 140.dp).clip(RoundedCornerShape(12.dp))
+            .background(Surface).clickable {
+                val down = pressed[0]
+                pressed[0] = null
+                if (BuildConfig.DISCOVER_ACCEPTANCE && down != null) {
+                    android.util.Log.i("CigDiscoverQA", "sameInstrument=${down.instrument() == row.instrument()} " +
+                        "quoteChanged=${down.price != row.price} observationChanged=${down.observed != row.observed}")
+                }
+                open()
+            }.padding(horizontal = 12.dp, vertical = 8.dp),
+            style = LocalTextStyle.current)
+    }
 }
 
 
@@ -2819,6 +2850,11 @@ private fun ResearchObservations(model: ChaseModel, navigate: (ChaseDestination)
     LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Text("OES Scanner", color = Gold, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+            if (research && model.customer?.isAdmin == true) {
+                TextButton(onClick = { navigate(ChaseDestination.AUTOMATION) }) {
+                    Text("Auto Trader · observations and history")
+                }
+            }
             if (model.discovering) LinearProgressIndicator(Modifier.fillMaxWidth())
             else Text(recent.size.toString() + (if (recent.size == 1) " current observation" else " current observations") +
                 " · " + recent.count { it.premarket } + " premarket")
@@ -2965,7 +3001,9 @@ internal fun NewTradeEntry(model: ChaseModel) {
     val selectedAccount = resolveSelection(availableAccounts, journalKey)
     val officialAccount = selectedAccount?.takeIf { model.customer?.isAdmin == true && model.customer?.isBanned == false &&
         RoomBroker.AQUA.matches(it.broker) &&
-        it.connectionMode == "official_trader_api" && it.connectionId != null }
+        it.connectionMode == "official_trader_api" && it.connectionId != null &&
+        (ticket == null || (it.aquaEligible(model.customer?.userId) &&
+            ticket.boundDraft(it.id, it.connectionId) && ticket.native == symbol)) }
     val entryNumber = entry.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
     val quantityNumber = quantity.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
     val stopNumber = if (stop.isBlank()) null else stop.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
@@ -2976,7 +3014,9 @@ internal fun NewTradeEntry(model: ChaseModel) {
         (target.isBlank() || targetNumber != null)
     if (officialDraft && officialAccount != null) {
         BackHandler { officialDraft = false }
-        OfficialOrderDraftPane(model, officialAccount, symbol) { officialDraft = false }
+        androidx.compose.runtime.key(officialAccount.key(), ticket) {
+            OfficialOrderDraftPane(model, officialAccount, symbol, ticket != null) { officialDraft = false }
+        }
         return
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -2999,7 +3039,7 @@ internal fun NewTradeEntry(model: ChaseModel) {
                 }
             }
         }
-        if (ticket == null && officialAccount != null) TextButton(onClick = { officialDraft = true }) {
+        if (officialAccount != null) TextButton(onClick = { officialDraft = true }) {
             Text("Open Aqua order draft · review only")
         }
         if (ticket != null) Text(listOfNotNull(marketSource(ticket.provider), ticket.symbol, ticket.product,

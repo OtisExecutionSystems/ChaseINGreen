@@ -11,6 +11,13 @@ class OfficialOrderDraftTest {
     private val evidence = OfficialTicketEvidence(account, connection, "BTCUSD", 49999.0, 50001.0,
         1_000_000L, 0.01, 0.01, "USD", 5000.0, 20.0, 75.0)
 
+    @Test fun invalidInputsCannotPassEvidenceChecks() {
+        listOf(evidence.copy(symbol="btcusd"), evidence.copy(requiredMargin=-1.0),
+            evidence.copy(equity=Double.NaN), evidence.copy(modeledLoss=Double.NaN),
+            evidence.copy(volumeStep=Double.POSITIVE_INFINITY), evidence.copy(minimumVolume=Double.NaN)
+        ).forEach { assertNull(OfficialOrderReview.fixturePreview(draft, it, true, 1_005_000L)) }
+    }
+
     @Test fun exactFreshQualifiedFixtureCanReachReviewOnly() {
         assertTrue(OfficialOrderReview.blockers(draft, evidence, true, 1_005_000L).isEmpty())
         assertTrue(OfficialOrderReview.fixturePreview(draft, evidence, true, 1_005_000L)!!.contains("BTCUSD"))

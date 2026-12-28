@@ -50,17 +50,18 @@ internal object OfficialOrderReview {
             errors += "Explicit confirmation tolerances required"
         if (evidence == null) { errors += "Fresh broker quote, instrument and account risk evidence required"; return errors }
         if (evidence.accountId != draft.accountId || evidence.connectionId != draft.connectionId ||
-            !evidence.symbol.equals(draft.symbol, true)) errors += "Evidence scope does not match the selected account and instrument"
-        if (nowEpochMs < evidence.receivedAtEpochMs || nowEpochMs - evidence.receivedAtEpochMs > 15_000)
+            evidence.symbol != draft.symbol) errors += "Evidence scope does not match the selected account and instrument"
+        if (evidence.receivedAtEpochMs < 0 || nowEpochMs < evidence.receivedAtEpochMs || nowEpochMs - evidence.receivedAtEpochMs > 15_000)
             errors += "Broker quote is stale"
         if (!evidence.bid.isFinite() || !evidence.ask.isFinite() || evidence.bid <= 0 || evidence.ask < evidence.bid)
             errors += "Broker bid/ask unavailable"
-        if (evidence.minimumVolume <= 0 || evidence.volumeStep <= 0 ||
-            draft.quantity != null && (draft.quantity < evidence.minimumVolume ||
+        if (!evidence.minimumVolume.isFinite() || !evidence.volumeStep.isFinite() || evidence.minimumVolume <= 0 || evidence.volumeStep <= 0 ||
+            draft.quantity != null && (!(draft.quantity / evidence.volumeStep).isFinite() || draft.quantity < evidence.minimumVolume ||
                 abs(draft.quantity / evidence.volumeStep - kotlin.math.round(draft.quantity / evidence.volumeStep)) > 1e-7))
             errors += "Quantity violates broker minimum or increment"
-        if (evidence.accountCurrency.isBlank() || evidence.equity == null || evidence.equity <= 0 ||
-            evidence.modeledLoss == null || evidence.requiredMargin == null ||
+        if (evidence.accountCurrency.isBlank() || evidence.equity == null || !evidence.equity.isFinite() || evidence.equity <= 0 ||
+            evidence.modeledLoss == null || !evidence.modeledLoss.isFinite() || evidence.modeledLoss < 0 ||
+            evidence.requiredMargin == null || !evidence.requiredMargin.isFinite() || evidence.requiredMargin < 0 ||
             draft.maxLoss != null && evidence.modeledLoss > draft.maxLoss ||
             draft.maxMargin != null && evidence.requiredMargin > draft.maxMargin)
             errors += "Account risk or margin evidence is insufficient"

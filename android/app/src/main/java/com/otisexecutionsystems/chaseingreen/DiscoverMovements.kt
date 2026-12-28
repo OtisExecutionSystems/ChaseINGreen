@@ -95,14 +95,25 @@ internal fun tickerRank(query: String, symbol: String, native: String): Int {
             base.drop(query.length).uppercase(Locale.ROOT) in compactQuotes) return 1
         return 2
     }
-    return minOf(rank(symbol), rank(native))
+    val display = rank(symbol)
+    return if (display == 0 || symbol == native) display else minOf(display, rank(native))
 }
 
 internal fun tickerMatch(query: String, symbol: String, native: String) = tickerRank(query,symbol,native) < 3
 
 // Search the entire snapshot before the ten-card preview. Preserve the warmed order within each rank.
 internal fun <T> tickerBands(rows: List<T>, query: String, rank: (T) -> Int): Map<Int,List<T>> =
-    if (query.isEmpty()) mapOf(0 to rows) else rows.groupBy(rank).minus(3)
+    if (query.isEmpty()) mapOf(0 to rows) else buildMap<Int,MutableList<T>> {
+        for (row in rows) {
+            val band = rank(row)
+            if (band < 3) getOrPut(band) { mutableListOf() }.add(row)
+        }
+    }
+
+// The server intentionally omits the binding when multiple accounts match.
+internal fun MovementInstrument.boundDraft(account: String, connection: String?): Boolean =
+    provider == "match_trader" && !connection.isNullOrBlank() && movementAccount == account &&
+        movementConnection == connection && native.matches(Regex("[A-Za-z0-9._-]{1,32}"))
 
 
 // Continuous spot only. Never bridge a session boundary by guessing exchange hours.

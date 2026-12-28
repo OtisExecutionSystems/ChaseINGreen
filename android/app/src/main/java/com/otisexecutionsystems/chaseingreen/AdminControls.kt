@@ -110,6 +110,7 @@ internal fun CustomerDirectory(model: ChaseModel) {
 internal fun OperationsDetails(model: ChaseModel) {
     Column(Modifier.fillMaxWidth().padding(10.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
         OperationsReviews(model)
+        IntelligenceLink(model,lab = true)
         RegistrySelector(model)
         model.autoTraderSnapshot?.let { state ->
             Text("Last cycle: " + (state.cycle ?: "unknown"))

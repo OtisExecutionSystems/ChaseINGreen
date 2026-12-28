@@ -27,7 +27,18 @@ internal fun retryDelayMs(value: String?, now: java.time.Instant = java.time.Ins
 
 internal fun aquaPath(sync: Boolean) = if (sync) "/match-trader/accounts/sync" else "/match-trader/positions"
 
-internal class ApiStatus(val code: Int, val retryMs: Long = 0L) : IllegalStateException("ChaseINGreen API returned HTTP $code")
+// Only allowlisted classes may leave the HTTP layer. Never log response bodies or URLs.
+internal fun movementFailure(body: String): String = when (
+    runCatching { JSONObject(body).optString("detail") }.getOrNull()
+) {
+    "Service busy. Check transaction status before resubmitting." -> "db_capacity"
+    "Market source unavailable" -> "public_cache"
+    "Authentication verification is temporarily unavailable." -> "auth_verification"
+    "Authentication verification is not configured." -> "auth_configuration"
+    else -> "unclassified"
+}
+
+internal class ApiStatus(val code: Int, val retryMs: Long = 0L, val failure: String = "unclassified") : IllegalStateException("ChaseINGreen API returned HTTP $code")
 
 /** Decoded only for local consistency checks; the backend verifies the token signature. */
 internal fun tokenAudienceMatches(accessToken: String): Boolean = runCatching {
@@ -103,7 +114,18 @@ internal class ChaseApi {
                 in 200..299 -> connection.inputStream.bufferedReader().use { it.readText() }
                 401 -> throw Unauthorized()
                 403 -> throw AccessDenied()
-                else -> throw ApiStatus(status, retryDelayMs(connection.getHeaderField("Retry-After")))
+                else -> {
+                    val failure = if (BuildConfig.DISCOVER_ACCEPTANCE && status == 503 &&
+                        path.startsWith("$DISCOVER_MARKET/movements?")) runCatching {
+                        connection.errorStream?.use { stream ->
+                            val bytes = ByteArray(512)
+                            val size = stream.read(bytes)
+                            if (size in 1 until bytes.size) movementFailure(String(bytes, 0, size)) else null
+                        }
+                    }.getOrNull() else null
+                    throw ApiStatus(status, retryDelayMs(connection.getHeaderField("Retry-After")),
+                        failure ?: "unclassified")
+                }
             }
         } finally {
             connection.disconnect()
@@ -458,6 +480,12 @@ internal class ChaseApi {
         val query = if (cursor == null) "" else "?cursor=" + java.net.URLEncoder.encode(cursor,"UTF-8")
         val raw = get(section.path + query,token)
         return withContext(Dispatchers.Default) { reviewPage(section,JSONObject(raw)) }
+    }
+
+    suspend fun shadowHistory(token: String, episode: java.util.UUID, before: String?): ReviewPage {
+        val query = before?.let { "?before=${java.util.UUID.fromString(it)}" }.orEmpty()
+        val raw = get("${ReviewSection.SHADOW.path}/$episode/history$query",token)
+        return withContext(Dispatchers.Default) { shadowTimeline(JSONObject(raw),episode) }
     }
 
     suspend fun replay(token: String, episode: java.util.UUID): List<String> {

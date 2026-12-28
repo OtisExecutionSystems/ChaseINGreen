@@ -5,6 +5,41 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiscoverMovementsTest {
+    @Test fun shadowEvidenceRequiresExplicitLinkageAndMatchingEpisode() {
+        val id = java.util.UUID.randomUUID()
+        val data = org.json.JSONObject("""{"episode":"$id","mode":"SHADOW","auto_trader":false,"markers":[],"incomplete":false}""")
+        assertEquals("Scanner link unavailable", shadowTimeline(data,id).lines.single())
+        assertTrue(runCatching { shadowTimeline(data,java.util.UUID.randomUUID()) }.isFailure)
+        data.put("source_linkage","LINKED")
+        assertEquals("Linked scanner evidence", shadowTimeline(data,id).lines.single())
+        data.put("auto_trader",true)
+        assertTrue(runCatching { shadowTimeline(data,id) }.isFailure)
+    }
+
+    @Test fun classifyOnlyKnownServiceFailures() {
+        assertEquals("db_capacity", movementFailure("""{"detail":"Service busy. Check transaction status before resubmitting."}"""))
+        assertEquals("public_cache", movementFailure("""{"detail":"Market source unavailable"}"""))
+        assertEquals("auth_verification", movementFailure("""{"detail":"Authentication verification is temporarily unavailable."}"""))
+        assertEquals("unclassified", movementFailure("""{"detail":"other"}"""))
+        assertEquals("unclassified", movementFailure("<html>"))
+    }
+
+    @Test fun scopedReviewNeverGuessesAnAccountOrContract() {
+        val ticket = MovementInstrument("match_trader","XAUUSD.a","XAUUSD","CFD","USD","a","c")
+        assertTrue(ticket.boundDraft("a","c"))
+        assertFalse(ticket.boundDraft("other","c"))
+        assertFalse(ticket.boundDraft("a","other"))
+        assertFalse(ticket.copy(provider="aqua_perps").boundDraft("a","c"))
+        assertFalse(ticket.copy(movementAccount=null,movementConnection=null).boundDraft("a",null))
+        assertFalse(ticket.copy(native=" XAUUSD.a").boundDraft("a","c"))
+    }
+
+    @Test fun searchKeepsLateExactMatchesWithoutCollectingMisses() {
+        val rows = List(8189) { "OTHER" } + listOf("XRP_BTC","BTC-USD","BTC")
+        val result = tickerBands(rows,"BTC") { tickerRank("BTC",it,it) }
+        assertEquals(mapOf(0 to listOf("BTC"),1 to listOf("BTC-USD"),2 to listOf("XRP_BTC")), result)
+    }
+
     private val now = Instant.parse("2026-12-21T12:00:00Z")
     private val row = ScanRow("TEST", 0.000013, now, now.plusSeconds(15), true, "informational",
         null, null, null, null, null, 1.0, provider="kraken", product="spot", direction="SHORT", source="Founder")
