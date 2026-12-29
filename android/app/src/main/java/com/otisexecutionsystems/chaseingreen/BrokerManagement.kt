@@ -14,7 +14,29 @@ internal fun BrokerAccount.manualScope(): String {
 }
 
 internal data class BrokerTarget(val id: String, val symbol: String, val pending: Boolean)
-internal data class BrokerReadback(val summary: String, val targets: List<BrokerTarget>)
+internal data class BrokerReadback(val summary: String, val targets: List<BrokerTarget>, val unresolved: List<PendingReview>)
+
+internal data class PendingReview(val id: String, val ticket: Boolean, val state: String, val evidence: String) {
+    init {
+        require(validId(id) && evidence.matches(Regex("[a-f0-9]{64}")))
+        require(state.matches(Regex("[a-z_]{1,48}")))
+    }
+    val path get() = "$MANAGEMENT/${if (ticket) "tickets" else "intents"}/$id/status"
+
+    fun status(data: JSONObject, account: String, connection: String, native: String): String {
+        val row=data.getJSONObject("intent")
+        row.bound(account,connection,native)
+        require(row.get("intent_id")==id && row.get("evidence_hash")==evidence && row.get("automatic_retry")==false)
+        val latest=row.getString("state")
+        require(latest.matches(Regex("[a-z_]{1,48}")) && row.get("verified")==(latest=="filled"))
+        val attempt=when(data.get("submission_attempted")) {
+            true -> "Submission attempted"
+            false -> "No submission attempt recorded"
+            else -> error("Missing submission status")
+        }
+        return "Saved status · ${latest.replace('_',' ')} · $attempt. No order sent by this check."
+    }
+}
 
 private fun JSONObject.bound(account: String, connection: String, native: String) {
     require(get("account_id") == account && get("connection_id") == connection && get("native_account_id") == native)
@@ -36,18 +58,20 @@ internal fun decodeReadback(data: JSONObject, tickets: JSONArray, account: Strin
     val positions = targets("positions")
     val pending = targets("pending")
     val changes = data.getJSONArray("unresolved")
-    val states = listOf(tickets,changes).flatMap { entries ->
+    val unresolved = listOf(tickets,changes).flatMap { entries ->
         List(entries.length()) { i ->
             val r = entries.getJSONObject(i)
             r.bound(account,connection,native)
             require(r.get("automatic_retry") == false && r.get("verified") == false)
-            r.getString("state").also { require(it.matches(Regex("[a-zA-Z_]{1,48}"))) }
+            PendingReview(r.getString("intent_id"),entries === tickets,r.getString("state"),r.getString("evidence_hash"))
         }
     }
+    require(unresolved.distinctBy { it.id }.size == unresolved.size)
+    val states = unresolved.map { it.state }
     val message = if (states.isEmpty()) "No unresolved records returned. Fill status requires independent evidence."
         else "Unresolved · " + states.groupingBy { it }.eachCount().entries.joinToString { "${it.value} ${it.key}" } +
             (if (tickets.length()==20 || changes.length()==20) " · limited sample" else "") + " · do not retry"
-    return BrokerReadback("As of $observed · ${positions.size} positions · ${pending.size} pending orders\n$message", positions + pending)
+    return BrokerReadback("As of $observed · ${positions.size} positions · ${pending.size} pending orders\n$message", positions + pending, unresolved)
 }
 
 private val priceActions = setOf("STOP_LOSS","TAKE_PROFIT","PARTIAL_CLOSE")
@@ -139,6 +163,24 @@ internal fun BrokerManagement(model: ChaseModel, account: BrokerAccount) {
     val snapshot = read
     if (snapshot == null) { Text(error ?: "Checking broker records…"); return }
     Text(snapshot.summary)
+    snapshot.unresolved.forEachIndexed { index, item -> key(item,generation) {
+        var checking by remember { mutableStateOf(false) }
+        var status by remember { mutableStateOf<String?>(null) }
+        TextButton(enabled = !checking, onClick = { status=null; checking=true }) {
+            Text("Check saved ${if (item.ticket) "order" else "change"} #${index+1} · ${item.state.replace('_',' ')}")
+        }
+        if (checking) LaunchedEffect(item) {
+            try {
+                fetchEvidence({ status=it }) {
+                    model.adminEvidence { api,token ->
+                        require(account.aquaEligible(model.customer?.userId))
+                        api.savedBrokerStatus(token,account,item)
+                    }
+                }?.let { status=it }
+            } finally { checking=false }
+        }
+        status?.let { Text(it) }
+    } }
     snapshot.targets.forEach { target -> key(target,generation) {
         var expanded by remember { mutableStateOf(false) }
         TextButton(onClick = { expanded = !expanded }) {

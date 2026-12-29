@@ -95,6 +95,34 @@ class AccountEvidenceTest {
         }
     }
 
+    @Test fun savedOrderAndChangeStatusStayBoundToOriginalEvidence() {
+        val id="1b27abd0-cc25-4992-be83-dc2a09afce14"
+        val row=JSONObject("""{"intent_id":"$id","account_id":"a","connection_id":"c","native_account_id":"n",
+            "evidence_hash":"${"a".repeat(64)}","automatic_retry":false,"verified":false,"state":"unknown_broker_state"}""")
+        val data=JSONObject("""{"canonical_account":"a","native_account":"n","connection":"c",
+            "observed_at":"2026-12-28T20:00:00Z","positions_complete":true,"pending_complete":true,
+            "positions":[],"pending":[]}""")
+        val saved=JSONObject().put("intent",row).put("submission_attempted",true)
+        for (ticket in listOf(true,false)) {
+            val rows=org.json.JSONArray().put(row)
+            val empty=org.json.JSONArray()
+            data.put("unresolved",if (ticket) empty else rows)
+            val item=decodeReadback(data,if (ticket) rows else empty,"a","c","n").unresolved.single()
+            assertEquals("/match-trader/manual-management/${if(ticket) "tickets" else "intents"}/$id/status",item.path)
+            fun checkStatus()=item.status(saved,"a","c","n")
+            assertTrue(checkStatus().contains("unknown broker state"))
+            for (field in listOf("intent_id","account_id","connection_id","native_account_id","evidence_hash","automatic_retry","verified")) {
+                val original=row.get(field)
+                row.put(field,if (original is Boolean) true else "other")
+                assertThrows(IllegalArgumentException::class.java){checkStatus()}
+                row.put(field,original)
+            }
+            row.put("verified",true).put("state","filled")
+            assertTrue(checkStatus().contains("filled"))
+            row.put("verified",false).put("state","unknown_broker_state")
+        }
+    }
+
     @Test fun incompleteSnapshotNeverMeansEmpty() {
         val data = JSONObject("""{"canonical_account":"a","native_account":"n","connection":"c",
             "observed_at":"2026-12-28T20:00:00Z","positions_complete":true,"pending_complete":true,

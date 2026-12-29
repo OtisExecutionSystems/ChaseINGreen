@@ -546,6 +546,11 @@ internal class ChaseApi {
         return decodeReadback(snapshot,tickets,row.id,requireNotNull(row.connectionId),requireNotNull(row.number))
     }
 
+    suspend fun savedBrokerStatus(token: String, row: BrokerAccount, item: PendingReview): String {
+        val saved=JSONObject(get("${item.path}?${row.manualScope()}",token))
+        return item.status(saved,row.id,requireNotNull(row.connectionId),requireNotNull(row.number))
+    }
+
     suspend fun checkBrokerReview(token: String, row: BrokerAccount, check: BrokerReview): String {
         row.manualScope()
         val payload = check.body(row.id,requireNotNull(row.connectionId))
