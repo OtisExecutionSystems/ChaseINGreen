@@ -145,6 +145,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                 stopPassiveRead()
             }
             selectedBroker = key
+            analysisGap = null
             currentTradeAlert = null
         }
     }
@@ -172,7 +173,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         private set
     var tradeOpportunity by mutableStateOf<TradeOpportunity?>(null)
         private set
-    var currentTradeAlert by mutableStateOf<TradeAlert?>(null)
+    var currentTradeAlert by mutableStateOf<Pair<OpenTrade, TradeAlert>?>(null)
         private set
     var analysisGap by mutableStateOf<String?>(null)
         private set
@@ -222,7 +223,6 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         private set
     private var verifiedAt = 0L
     private var accountsAt = 0L
-    private var analysisAt = 0L
     private var dashboardJob: Job? = null
     var dashboardLoading by mutableStateOf(false)
         private set
@@ -283,24 +283,40 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         }
         return pending.await()
     }
-    private suspend fun loadAnalysis(token: String, symbol: String) = coroutineScope {
-        if (!ChaseAccessPolicy.basicAI(customer)) return@coroutineScope
-        analysisGap = null
+    var contextStatus by mutableStateOf<String?>(null)
+        private set
+    var opportunityStatus by mutableStateOf<String?>(null)
+        private set
+    private val analysisReads = AnalysisReads()
+
+    private fun resetAnalysis() {
+        analysisReads.invalidate()
+        contextStatus = null
+        opportunityStatus = null
         preTradeContext = null
         tradeOpportunity = null
-        analysisAt = elapsed()
+    }
+
+    private suspend fun loadAnalysis(token: String, symbol: String) = coroutineScope {
+        if (symbol != selectedHomeSymbol || !ChaseAccessPolicy.basicAI(customer)) return@coroutineScope
+        resetAnalysis()
+        val request = analysisReads.begin(symbol)
+        contextStatus = "Loading Pre-Trade Context..."
+        opportunityStatus = "Loading Trade Opportunity..."
         launch {
             val context = optionalRead { api.preTradeContext(token, symbol) }
-            if (selectedHomeSymbol == symbol) {
+            if (analysisReads.current(request, selectedHomeSymbol)) {
                 preTradeContext = context
-                if (context == null) analysisGap = "PreTrade unavailable. Refresh to retry."
+                if (context != null) analysisReads.receivedContext(request, elapsed())
+                contextStatus = if (context == null) "Pre-Trade Context unavailable. Load analysis to retry." else null
             }
         }
         launch {
             val opportunity = optionalRead { api.tradeOpportunity(token, symbol) }
-            if (selectedHomeSymbol == symbol) {
+            if (analysisReads.current(request, selectedHomeSymbol)) {
                 tradeOpportunity = opportunity
-                if (opportunity == null) analysisGap = "Opportunity unavailable. Refresh to retry."
+                if (opportunity != null) analysisReads.receivedOpportunity(request, elapsed())
+                opportunityStatus = if (opportunity == null) "Trade Opportunity unavailable. Load analysis to retry." else null
             }
         }
     }
@@ -318,7 +334,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         val symbol = selectedHomeSymbol
         coroutineScope {
             launch { loadQuote(token, symbol) }
-            if (elapsed() - analysisAt >= 180_000) launch { loadAnalysis(token, symbol) }
+            if (!analysisReads.fresh(symbol, elapsed())) launch { loadAnalysis(token, symbol) }
         }
     }
     fun leaveRuntime() {
@@ -1372,9 +1388,6 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
     fun analyzeSelectedSymbol() {
         if (!ChaseAccessPolicy.basicAI(customer)) return
         val symbol = selectedHomeSymbol
-        preTradeContext = null
-        tradeOpportunity = null
-        analysisGap = null
         run {
             val token = credentials?.awaitCredentials()?.accessToken ?: throw Unauthorized()
             loadAnalysis(token, symbol)
@@ -1385,20 +1398,28 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         val row = resolveSelection(accountPages(brokers.orEmpty(), false), key) ?: return emptyList()
         return openTrades.orEmpty().filter { matchedBrokerAccount(it, brokers.orEmpty()) == row }
     }
-    fun generalMarket() { selectionEpoch++; selectedBroker = null; currentTradeAlert = null }
+    fun generalMarket() { selectionEpoch++; selectedBroker = null; analysisGap = null; currentTradeAlert = null }
     fun loadSelectedTradeAlert() {
         if (!ChaseAccessPolicy.paidAlerts(customer)) return
         val symbol = selectedHomeSymbol
-        val trade = scopedTrades().firstOrNull { showsPositionSnapshot(it) && it.symbol.equals(symbol, true) &&
-            it.brokerConfirmed && it.freshness.equals("fresh", true) && it.entryPrice != null }
-        if (trade == null) { analysisGap = "No selected open trade supports an alert."; return }
+        val owner = customer?.userId ?: return
+        val accountEpoch = selectionEpoch
+        val tickerEpoch = symbolEpoch
+        fun target() = alertTarget(scopedTrades().filter { showsPositionSnapshot(it) && it.symbol.equals(symbol, true) })
+        val trade = target()
         currentTradeAlert = null
+        analysisGap = null
+        if (trade == null) { analysisGap = "Select one fresh broker position to review its alert."; return }
+        fun current() = accountEpoch == selectionEpoch && tickerEpoch == symbolEpoch &&
+            selectedHomeSymbol == symbol && customer?.userId == owner &&
+            ChaseAccessPolicy.paidAlerts(customer) && trade == target()
         run {
             val token = credentials?.awaitCredentials()?.accessToken ?: throw Unauthorized()
-            val result = runCatching { api.tradeAlert(token, trade) }.getOrNull()
-            if (selectedHomeSymbol == symbol) {
-                currentTradeAlert = result
-                if (result == null) analysisGap = "Trade Alert evidence is unavailable."
+            if (!current()) return@run
+            val result = optionalRead { api.tradeAlert(token, trade) }
+            if (current()) {
+                if (result != null && result.symbol.equals(symbol, true)) currentTradeAlert = trade to result
+                else analysisGap = "Trade Alert evidence is unavailable."
             }
         }
     }
@@ -1494,7 +1515,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
             if (marketSymbol == resolved) {
                 if (marketQuote == null || marketCandles.isNullOrEmpty()) marketGap = "Quote or chart unavailable for this symbol."
                 else if (ChaseAccessPolicy.basicAI(customer)) {
-                    val context = if (resolved == selectedHomeSymbol && elapsed() - analysisAt < 180_000)
+                    val context = if (resolved == selectedHomeSymbol && preTradeContext != null && analysisReads.fresh(resolved, elapsed()))
                         preTradeContext else optionalRead { api.preTradeContext(token, resolved) }
                     if (marketSymbol == resolved) marketContext = context
                 }
@@ -1510,8 +1531,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         selectedHomeSymbol = resolved
         homeQuote = null
         homeQuoteError = null
-        preTradeContext = null
-        tradeOpportunity = null
+        resetAnalysis()
         currentTradeAlert = null
         analysisGap = null
         manualTradeStatus = null
@@ -1556,11 +1576,15 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
             ledger = null
             ledgerError = null
         }
+        if (customer?.userId != synced.userId) {
+            resetAnalysis()
+            currentTradeAlert = null
+            analysisGap = null
+        }
         customer = synced
         if (ChaseAccessPolicy.discovery(synced)) loadMovements()
         if (!ChaseAccessPolicy.basicAI(synced)) {
-            preTradeContext = null
-            tradeOpportunity = null
+            resetAnalysis()
             marketContext = null
             currentTradeAlert = null
         }
@@ -1665,7 +1689,6 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         cursors = emptyList()
         verifiedAt = 0
         accountsAt = 0
-        analysisAt = 0
         selectedHomeSymbol = "TQQQ"
         calendarAccountKey = null
         runtimeEntered = false
@@ -1687,8 +1710,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         autoTraderSnapshot = null
         marketScan = null
         screener = null
-        preTradeContext = null
-        tradeOpportunity = null
+        resetAnalysis()
         currentTradeAlert = null
         analysisGap = null
         closeMarket()
@@ -2187,12 +2209,12 @@ private fun TradeHome(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
                 Text("Pre-Trade Context", color = SoftGold, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 ChaseCard {
                     val context = model.preTradeContext
-                    if (context == null) Text(model.analysisGap ?: "Analysis has not been loaded for $selected.")
+                    if (context == null) Text(model.contextStatus ?: "Analysis has not been loaded for $selected.")
                     else {
                         if (!context.evidenceAvailable || context.entryGrade == null) {
                             Text("Market evidence unavailable", color = Warning, fontWeight = FontWeight.Bold)
                             Text("A grade, direction and price levels cannot be established from the available data.")
-                            context.warnings.take(3).forEach { Text(it, color = Warning) }
+                            marketEvidenceWarnings(context.warnings).forEach { Text(it, color = Warning) }
                         } else {
                             val action = preTradeAction(context)
                             Text(action, color = if (action.endsWith("ENTRY WATCH")) Success else Warning,
@@ -2220,7 +2242,7 @@ private fun TradeHome(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
                 Text("Trade Opportunity", color = SoftGold, fontSize = 21.sp, fontWeight = FontWeight.Bold)
                 ChaseCard {
                     val opportunity = model.tradeOpportunity
-                    if (opportunity == null) Text(model.analysisGap ?: "Opportunity analysis has not been loaded for $selected.")
+                    if (opportunity == null) Text(model.opportunityStatus ?: "Opportunity analysis has not been loaded for $selected.")
                     else {
                         Text(opportunityReadiness(opportunity), color = SoftGold,
                             fontSize = 22.sp, fontWeight = FontWeight.Black)
@@ -2302,7 +2324,9 @@ private fun Portfolio(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
         item {
             Text("Trade Alert", color = SoftGold, fontSize = 21.sp, fontWeight = FontWeight.Bold)
             ChaseCard {
-                val alert = model.currentTradeAlert
+                val target = alertTarget(matchingTrades)
+                val alert = model.currentTradeAlert?.takeIf { it.first == target }?.second
+                if (canAlert && alert == null) model.analysisGap?.let { Text(it, color = Warning) }
                 if (!canAlert) Text("Gold access is required for trade alerts.")
                 else if (alert != null && matchingTrades.any { it.brokerConfirmed && it.freshness.equals("fresh", true) }) {
                     if (alert.flashAlert) Text("URGENT TRADE ALERT", color = Warning, fontSize = 20.sp, fontWeight = FontWeight.Black)
@@ -2339,7 +2363,8 @@ private fun Portfolio(model: ChaseModel, navigate: (ChaseDestination) -> Unit) {
                     } else Text("No higher-priority market action is active for this ticker.")
                     Text("General market context • no broker account required", color = Color.LightGray, fontSize = 12.sp)
                 }
-                if (canAlert && matchingTrades.any { it.entryPrice != null && it.brokerConfirmed && it.freshness.equals("fresh", true) }) TextButton(onClick = { model.loadSelectedTradeAlert() },
+                if (canAlert && matchingTrades.size > 1) Text("Multiple positions match. Review each position in Positions & performance.")
+                if (canAlert && target != null) TextButton(onClick = { model.loadSelectedTradeAlert() },
                     enabled = !model.busy) { Text("Review selected trade alert") }
             }
         }

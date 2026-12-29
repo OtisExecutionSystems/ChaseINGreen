@@ -73,6 +73,8 @@ internal class ChaseApi {
         require(path.startsWith("/") && !path.startsWith("//"))
         val connection = URL(BuildConfig.API_BASE + path).openConnection() as HttpURLConnection
         val operation = if (!BuildConfig.DEBUG && !BuildConfig.DISCOVER_ACCEPTANCE) null else when (path.substringBefore('?')) {
+            "/pre-trade/context" -> "pre_trade"
+            "/trade-opportunities/analyze" -> "trade_opportunity"
             "/me" -> "profile"
             "/me/google-play-subscription/context" -> "play_context"
             "/me/google-play-subscription/sync" -> "play_sync"

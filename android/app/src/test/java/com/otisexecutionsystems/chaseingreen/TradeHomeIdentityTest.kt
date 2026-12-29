@@ -14,6 +14,15 @@ class TradeHomeIdentityTest {
         externalPositionId = "ibkr:$connection:position:4815747", providerPair = "4815747",
         entryPrice = 100.0, currentPrice = null, stopLoss = null, takeProfit = null)
 
+    @Test fun alertCannotChooseTheFirstOfTwoMatchingAccounts() {
+        val business = trade("one", "business").copy(freshness = "fresh")
+        val personal = trade("two", "personal").copy(freshness = "fresh")
+        assertEquals(null, alertTarget(listOf(business, personal)))
+        assertEquals(null, alertTarget(listOf(business.copy(freshness = "stale"))))
+        assertEquals(null, alertTarget(listOf(personal.copy(brokerConfirmed = false))))
+        assertEquals(business, alertTarget(listOf(business)))
+    }
+
     @Test fun accountLabelsNeverExposeFullNativeIds() {
         assertEquals("Otis ••••1967", safeAccountLabel("Otis U26581967"))
         assertEquals("Account ••••7960", safeAccountLabel("Account 317960"))

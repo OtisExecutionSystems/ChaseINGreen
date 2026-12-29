@@ -140,3 +140,43 @@ internal fun emptyMoversLabel(loading: Boolean, matchingRanks: Int, hasScan: Boo
     !hasScan -> "Market movers unavailable"
     else -> "No current observations for these filters"
 }
+
+// Completion of one panel must never make its sibling or a later selection fresh.
+internal class AnalysisReads {
+    class Request(val symbol: String)
+    private var active: Request? = null
+    private var contextAt: Long? = null
+    private var opportunityAt: Long? = null
+
+    fun invalidate() {
+        active = null
+        contextAt = null
+        opportunityAt = null
+    }
+    fun begin(symbol: String): Request {
+        invalidate()
+        return Request(symbol).also { active = it }
+    }
+    fun current(request: Request, selected: String) = active === request && request.symbol == selected
+    fun receivedContext(request: Request, now: Long) { if (active === request) contextAt = now }
+    fun receivedOpportunity(request: Request, now: Long) { if (active === request) opportunityAt = now }
+    fun fresh(symbol: String, now: Long): Boolean {
+        val oldest = minOf(contextAt ?: return false, opportunityAt ?: return false)
+        return active?.symbol == symbol && now - oldest in 0L until 180_000L
+    }
+}
+
+internal fun alertTarget(matching: List<OpenTrade>): OpenTrade? =
+    matching.singleOrNull()?.takeIf {
+        it.brokerConfirmed && it.freshness.equals("fresh", true) && it.entryPrice?.isFinite() == true
+    }
+
+internal fun marketEvidenceWarnings(warnings: List<String>): List<String> =
+    warnings.filterNot { it == "INSUFFICIENT_MARKET_EVIDENCE" }.distinct().map {
+        when (it) {
+            "H4_UNAVAILABLE" -> "The four-hour candles are missing or unconfirmed."
+            "QUOTE_STALE" -> "The latest quote is stale. Refresh to check for a newer price."
+            "QUOTE_UNAVAILABLE" -> "No quote is available for this symbol."
+            else -> it
+        }
+    }
