@@ -16,11 +16,16 @@ import org.json.JSONObject
 private fun decimal(value: String) = value.also {
     require(it.matches(Regex("[0-9]{1,32}(\\.[0-9]{1,18})?")) && it.toBigDecimal().signum() > 0)
 }
-private fun JSONObject.numberString(name: String, positive: Boolean = false): String {
+private fun JSONObject.signedAmount(name: String): java.math.BigDecimal {
     val s = get(name) as String
     require(s.length <= 64)
     val n = s.toBigDecimal()
-    require(n.scale() in -32..48 && n.signum() >= if (positive) 1 else 0)
+    require(n.scale() in -32..48)
+    return n
+}
+private fun JSONObject.numberString(name: String, positive: Boolean = false): String {
+    val n = signedAmount(name)
+    require(n.signum() >= if (positive) 1 else 0)
     return n.toPlainString()
 }
 internal data class SpotRequest(val account: String, val connection: String, val scope: String,
@@ -57,7 +62,11 @@ internal data class SpotRequest(val account: String, val connection: String, val
             "Required USD $required · stop $stop\nEstimated exit fee USD ${t.numberString("exit_fee")} · planned loss USD ${t.numberString("planned_loss")}. A stop can slip."
         } else {
             require(t.isNull("stop") && q.toBigDecimal()<=cash.toBigDecimal() && price.toBigDecimal()<=bid.toBigDecimal())
-            "Exit entire released lot"
+            val estimate = if (!t.isNull("estimated_close_net") && !t.isNull("entry_cost")) {
+                t.numberString("entry_cost", positive=true)
+                "\nEstimated net at limit after fees · ${t.getString("quote")} ${t.signedAmount("estimated_close_net").toPlainString()}"
+            } else ""
+            "Exit entire released lot$estimate"
         }
         val expires=Instant.parse(json.getString("expires"))
         require(now<expires && expires<=now.plusSeconds(46))
@@ -100,11 +109,7 @@ internal fun spotResults(j: JSONObject, draft: SpotRequest, diagnostic: (String)
         else -> "No verified active protection"
     }
     require(p.opt("currency") in listOf("USD","ZUSD"))
-    fun signedAmount(key: String): String {
-        val value=p.get(key) as String
-        require(value.length in 1..64)
-        return value.toBigDecimal().also { require(it.scale() in -32..48) }.toPlainString()
-    }
+    fun signedAmount(key: String) = p.signedAmount(key).toPlainString()
     return buildString {
         append(summary)
         if (!p.isNull("managed_pair") || !p.isNull("managed_quantity")) {
@@ -122,6 +127,10 @@ internal fun spotResults(j: JSONObject, draft: SpotRequest, diagnostic: (String)
         append("\n$protection · session realized USD ${signedAmount("realized_net")}")
         if (p.opt("stopped")!=false) append(" · entry stopped")
         if (!p.isNull("last_closed_net")) append("\nLast closed net USD ${signedAmount("last_closed_net")}")
+        val closes=p.opt("closed_count")
+        if ((closes is Int || closes is Long) && (closes as Number).toLong()>0 && !p.isNull("realized_drawdown")) {
+            append("\nMaximum realized session drawdown · ${p.getString("currency")} ${p.numberString("realized_drawdown")} · $closes closed")
+        }
     }
 }
 
@@ -240,6 +249,25 @@ internal fun KrakenSpot(model: ChaseModel, account: BrokerAccount, initial: Stri
     }
 }
 
+private fun historicalEntry(row: JSONObject, pair: String): String {
+    val observation=row.optJSONObject("entry_observation") ?: return ""
+    val id=observation.optJSONArray("identity") ?: return ""
+    if (id.length()!=4 || (0..3).map { id.opt(it) }!=listOf("kraken","spot",pair,"USD") ||
+        observation.opt("execution_authority")!=false || observation.opt("receipt_only")!=true) return ""
+    val exit=when (row.opt("exit_kind")) {
+        "protective_stop" -> "Protective stop"
+        "owned_exit" -> "Owned position exit"
+        else -> return ""
+    }
+    val direction=when {
+        observation.opt("noise")!=false -> "no clear direction"
+        observation.opt("direction")==1 -> "rising"
+        observation.opt("direction")==-1 -> "falling"
+        else -> "no clear direction"
+    }
+    return "\n$exit · historical entry review · $direction"
+}
+
 internal fun spotEvidence(payload: JSONObject): List<String> {
     val missing=listOf("Kraken · verified outcomes unavailable")
     val j=payload.optJSONObject("spot_evidence") ?: return missing
@@ -254,7 +282,8 @@ internal fun spotEvidence(payload: JSONObject): List<String> {
             require(pair.matches(Regex("[A-Z0-9.]{1,37}USD")) && row.opt("quote") in listOf("USD","ZUSD"))
             val net=row.getString("net").toBigDecimal()
             require(net.scale() in -32..48)
-            "$pair · net USD ${net.toPlainString()} · ${Instant.parse(row.getString("observed_at"))}"
+            "$pair · net USD ${net.toPlainString()} · ${Instant.parse(row.getString("observed_at"))}" +
+                historicalEntry(row,pair)
         }
         val heading=listOf("Kraken · ${lines.size} reconciled spot outcomes · observation only")
         if (lines.isEmpty() || j.opt("single_scope")!=true) return@runCatching heading+lines
