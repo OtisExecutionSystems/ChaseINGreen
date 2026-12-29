@@ -354,6 +354,26 @@ internal fun spotLinks(items:org.json.JSONArray):Map<Int,SpotLink> {
         }
     }
 }
+internal fun krakenBalanceReadback(balance:JSONObject):List<String> {
+    val observed=Instant.parse(balance.getString("observed_at"))
+    val assets=balance.getJSONArray("assets")
+    val seen=mutableSetOf<String>()
+    val holdings=mutableListOf<String>()
+    repeat(assets.length()) { index ->
+        val row=assets.getJSONObject(index)
+        val asset=row.getString("asset")
+        require(asset.matches(Regex("[a-zA-Z0-9._-]{1,48}")) && seen.add(asset))
+        val total=row.numberString("total")
+        val available=row.numberString("available")
+        val held=row.numberString("reserved")
+        require(available.toBigDecimal()<=total.toBigDecimal())
+        if (total.toBigDecimal().signum()>0 || held.toBigDecimal().signum()>0)
+            holdings.add("$asset · total $total · available $available · reserved $held")
+    }
+    return listOf("Broker balances observed at $observed",
+        "${holdings.size} nonzero balances · saved holdings unchanged") + holdings
+}
+
 internal fun spotCapabilities(j:JSONObject,link:SpotLink,pair:String):String {
     val c=j.getJSONObject("connection")
     require(c.opt("connection_id")==link.id && c.opt("ownership_type")==link.kind &&
@@ -373,12 +393,14 @@ internal fun spotCapabilities(j:JSONObject,link:SpotLink,pair:String):String {
     val rate=if (j.opt("fee_status")=="OBSERVED" && fees?.opt("pair")==pair)
         fees.numberString("taker_pct")+"%" else null
     val dispatch=caps.opt("execution_feature_enabled")
+    val holdings=if (j.opt("balance_status")=="OBSERVED" && balance!=null)
+        krakenBalanceReadback(balance) else listOf("Broker balances unavailable")
     if (BuildConfig.DISCOVER_ACCEPTANCE) android.util.Log.i("CigDiscoverQA",
         "spotAccess missing=${missing.joinToString(",")} balanceObserved=${balance!=null} usdObserved=${usd!=null} feeObserved=${rate!=null} dispatch=${dispatch==true}")
-    return listOf(if(missing.isEmpty()) "Five key permissions present" else "Unverified permissions · ${missing.joinToString()}",
-        "Observed USD ${usd?:"unavailable"} · $pair taker fee ${rate?:"unavailable"}",
+    return (listOf(if(missing.isEmpty()) "Five key permissions present" else "Unverified permissions · ${missing.joinToString()}",
+        "Available USD ${usd?:"unavailable"} · $pair taker fee ${rate?:"unavailable"}",
         if(dispatch==false) "Server dispatch disabled" else "Review required",
-        "Snapshot only · no trading authority").joinToString("\n")
+        "Snapshot only · no trading authority")+holdings).joinToString("\n")
 }
 @Composable
 internal fun KrakenCheck(model:ChaseModel,link:SpotLink) {

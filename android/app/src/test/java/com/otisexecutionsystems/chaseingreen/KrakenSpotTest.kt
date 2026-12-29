@@ -6,6 +6,18 @@ import org.junit.Test
 import java.time.Instant
 
 class KrakenSpotTest {
+    @Test fun readbackKeepsExactAssetsAndSeparatesReservedFunds() {
+        val balance=JSONObject("""{"observed_at":"2026-12-29T12:01:00Z","assets":[
+            {"asset":"ZUSD","total":"2","available":"1","reserved":"1"},
+            {"asset":"ETH.S","total":"0.5","available":"0","reserved":"0"},
+            {"asset":"ETH","total":"0","available":"0","reserved":"0"}]}""")
+        val lines=krakenBalanceReadback(balance)
+        assertEquals(4,lines.size)
+        assertTrue(lines[2].contains("available 1 · reserved 1"))
+        assertTrue(lines[3].startsWith("ETH.S"))
+        balance.getJSONArray("assets").getJSONObject(2).put("asset","ZUSD")
+        assertThrows(IllegalArgumentException::class.java){krakenBalanceReadback(balance)}
+    }
     @Test fun syncFailuresUseSafeCategories() {
         assertTrue(krakenFailure(ApiStatus(503,0,"SNAPSHOT database permission denied")).contains("SNAPSHOT"))
         assertTrue(krakenFailure(KrakenReadbackChanged()).contains("changed"))
