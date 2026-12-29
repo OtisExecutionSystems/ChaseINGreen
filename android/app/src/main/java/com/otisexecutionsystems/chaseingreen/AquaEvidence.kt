@@ -32,7 +32,7 @@ internal fun BrokerAccount.ownedSyncPath(subject: String, bindings: List<IntakeB
     require(aquaEligible(subject))
     val match = bindings.single { it.state == "BOUND" && it.canonical.equals(id, true) }
     require(match.readOnly && match.native == number && match.connection.equals(connectionId, true))
-    return "/match-trader/readonly/connections/$connectionId/accounts/$id/sync"
+    return aquaPath(sync = true)
 }
 
 internal data class AquaItem(val id: String, val title: String, val volume: Double?, val stop: Double?, val target: Double?)

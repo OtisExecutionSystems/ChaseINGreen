@@ -17,7 +17,7 @@ class AquaEvidenceTest {
 
     @Test fun ordinarySyncRequiresOneExactOwnerBinding() {
         val b = IntakeBinding("BOUND", row.number, uuid, row.connectionId, true)
-        assertEquals("/match-trader/readonly/connections/" + row.connectionId + "/accounts/$uuid/sync",
+        assertEquals("/match-trader/accounts/sync",
             row.ownedSyncPath("user", listOf(b)))
         for (bad in listOf(emptyList(), listOf(b, b), listOf(b.copy(native = "other")),
             listOf(b.copy(canonical = null)), listOf(b.copy(connection = uuid)),

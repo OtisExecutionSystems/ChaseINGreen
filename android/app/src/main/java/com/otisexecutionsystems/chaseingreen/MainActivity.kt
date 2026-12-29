@@ -233,7 +233,10 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         if (nextNavigation > 0) metric("navigation_frame", nextNavigation)
         nextNavigation = 0L
     }
-    fun accountsDue() = !dashboardLoading && reading == null && (brokers == null || elapsed() - accountsAt >= 30_000)
+    private var rosterRetryAt = 0L
+    var rosterNotice by mutableStateOf<String?>(null)
+        private set
+    fun accountsDue() = elapsed() >= rosterRetryAt && !dashboardLoading && reading == null && (brokers == null || elapsed() - accountsAt >= 30_000)
     fun enterRuntime(dashboard: Boolean = true) {
         if (busy) { message = "Finishing the current request. Please try again shortly."; return }
         dashboardStart = if (dashboard) elapsed() else 0L
@@ -569,6 +572,10 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun refresh(tab: Int) = run {
+        if (tab == 3 && elapsed() < rosterRetryAt) {
+            message = "Account refresh paused. Retry in ${(rosterRetryAt - elapsed()) / 1000 + 1} seconds."
+            return@run
+        }
         if (tab == 3 && dashboardLoading) {
             message = "Refreshing accountsâ€¦"
             dashboardJob?.join()
@@ -675,6 +682,27 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         message = if (fresh.watch.associateBy { it.id } == updated.associateBy { it.id })
             "Observation preferences confirmed." else "Readback differs. Review current preferences."
     }
+    private val bridgeRetry = mutableMapOf<Pair<String, String>, Long>()
+    suspend fun bridgeSummary(row: BrokerAccount, owner: String): BridgeBalances {
+        val scope = owner to requireNotNull(row.connectionId)
+        val remaining = (bridgeRetry[scope] ?: 0L) - elapsed()
+        if (remaining > 0) throw ApiStatus(429, remaining)
+        val token = credentials?.awaitCredentials()?.accessToken ?: throw Unauthorized()
+        fun matches() = owner == customer?.userId && selectedBroker == row.key() &&
+            ChaseAccessPolicy.brokerRoom(customer) && resolveSelection(brokers.orEmpty(), row.key())?.owner == owner
+        require(matches())
+        return try {
+            api.ibkrSummary(token, row, owner).also { require(matches()) }
+        } catch (e: ApiStatus) {
+            if (e.code == 429) {
+                val wait = maxOf(e.retryMs, 30_000L)
+                bridgeRetry[scope] = elapsed() + wait
+                throw ApiStatus(429, wait)
+            }
+            throw e
+        }
+    }
+
     suspend fun connectionStatus(room: RoomBroker, owner: String): BrokerInventory {
         val token = credentials?.awaitCredentials()?.accessToken ?: throw Unauthorized()
         require(customer?.userId == owner && ChaseAccessPolicy.brokerRoom(customer) && ownerToken(token, owner))
@@ -741,9 +769,9 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         loadAccounts(token)
         val refreshed=resolveSelection(brokers.orEmpty(),row.key())
         check(refreshed?.krakenEligible(subject)==true && refreshed.matchesReceipt(row,receipt.captured))
-        "Saved holdings confirmed · ${receipt.captured}" +
-            (if (receipt.historyComplete) "" else " · History incomplete") +
-            (if (receipt.valued) "" else " · Valuation incomplete") +
+        "Saved holdings confirmed Â· ${receipt.captured}" +
+            (if (receipt.historyComplete) "" else " Â· History incomplete") +
+            (if (receipt.valued) "" else " Â· Valuation incomplete") +
             ". Refresh saved status."
     }
 
@@ -1195,13 +1223,15 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private val robinRetry = mutableMapOf<Pair<String, String>, Long>()
     fun syncRobinhood(binding: DiscoverBinding) = run {
         val epoch = selectionEpoch
         fun matches() = epoch == selectionEpoch && ChaseAccessPolicy.brokerRoom(customer) &&
             binding.key.broker == "robinhood" && binding.key == selectedBroker &&
             discoverBinding(brokers.orEmpty(), selectedBroker, customer?.userId) == binding
         if (!matches() || reading != null) return@run
-        val remaining = (brokerRetry[binding.key] ?: 0L) - elapsed()
+        val scope = binding.owner to requireNotNull(binding.key.connection)
+        val remaining = maxOf(robinRetry[scope] ?: 0L, brokerRetry[binding.key] ?: 0L) - elapsed()
         if (remaining > 0L) {
             message = "Retry selected connection in " + (remaining / 1000 + 1) + " seconds."
             return@run
@@ -1212,13 +1242,18 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
             api.syncRobinhood(token, binding)
         } catch (e: ApiStatus) {
             if (!matches()) return@run
-            if (e.code != 429) throw e
-            brokerRetry[binding.key] = elapsed() + maxOf(e.retryMs, 60_000L)
-            message = "Robinhood refresh is cooling down. Try again in a minute."
+            val wait = maxOf(e.retryMs, 60_000L)
+            robinRetry[scope] = elapsed() + wait
+            message = when (e.code) {
+                429 -> "Robinhood connection cooling down. Retry in ${wait / 1000 + 1} seconds."
+                409 -> "Robinhood binding conflict. Verify the selected connection before retrying."
+                503 -> e.failure.takeUnless { it == "unclassified" } ?: robinFailure("")
+                else -> "Robinhood refresh failed (HTTP ${e.code}). Check connection status."
+            }
             return@run
         }
         if (!matches()) return@run
-        brokerRetry[binding.key] = elapsed() + 60_000L
+        robinRetry[scope] = elapsed() + 60_000L
         tradingCalendar = null
         calendarDay = null
         openTrades = null
@@ -1568,8 +1603,24 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
     private suspend fun loadAccounts(token: String) {
         val started = elapsed()
         val generation = ++rosterGeneration
-        val rows = optionalRead { api.brokerAccounts(token, includeInactive = true) }
+        if (started < rosterRetryAt) return
+        var problem = "Account read interrupted. Check your network and retry."
+        val rows = optionalRead {
+            try { api.brokerAccounts(token, includeInactive = true) }
+            catch (e: AccessDenied) {
+                problem = "Account access denied. Check your session and permissions."
+                throw e
+            } catch (e: ApiStatus) {
+                if (generation == rosterGeneration && e.code == 429) {
+                    val wait = maxOf(30_000L, e.retryMs)
+                    rosterRetryAt = elapsed() + wait
+                    problem = "Account requests limited. Retry after " + Instant.now().plusMillis(wait)
+                } else problem = "Account list unavailable (HTTP ${e.code}). Retry later."
+                throw e
+            }
+        }
         if (generation != rosterGeneration) return
+        rosterNotice = if (rows == null) problem else null
         brokers = rows
         if (rows != null) recheckBinding.removeAll { key ->
             resolveSelection(rows, key)?.aquaEligible(customer?.userId) == true
@@ -1577,7 +1628,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         if (brokers != null) {
             accountsAt = elapsed()
             metric("accounts", started)
-        } else message = "Broker accounts unavailable. Refresh to retry."
+        } else message = problem
     }
 
     private fun clear() {
@@ -1597,6 +1648,10 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         connectionResults.clear()
         catalog = null
         brokerRetry.clear()
+        bridgeRetry.clear()
+        rosterRetryAt = 0L
+        rosterNotice = null
+        robinRetry.clear()
         catalogRetry.clear()
         syncRetryAt.clear()
         reading = null

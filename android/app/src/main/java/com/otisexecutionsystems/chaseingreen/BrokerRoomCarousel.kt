@@ -62,17 +62,25 @@ internal fun roomAccountLabel(account: BrokerAccount): String {
     return if (lastFour == null || name.contains(lastFour)) name else "$name · ••••$lastFour"
 }
 
+internal fun roomDistance(index: Int, turn: Float): Float {
+    val count = RoomBroker.entries.size.toFloat()
+    val half = count / 2
+    return ((index - turn + half) % count + count) % count - half
+}
+
 internal enum class RoomBroker(val title: String, val glyph: String, val scope: String,
     val headline: String, val accent: Color) {
     KRAKEN("Kraken", "K", "Digital assets", "The current\nin motion.", Color(0xFFBAABFF)),
     AQUA("Aqua / MatchTrader", "A", "Account-specific trading", "Find your\nflow.", Color(0xFF8CF7EB)),
     IBKR("IBKR", "I", "Brokerage", "Room to\ndecide.", Color(0xFFFFABA3)),
-    ROBINHOOD("Robinhood Crypto", "R", "Crypto scope only", "Crypto in\nview.", Color(0xFFB3EF91));
+    ROBINHOOD("Robinhood Crypto", "R", "Crypto scope only", "Crypto in\nview.", Color(0xFFB3EF91)),
+    CRYPTO_COM("Crypto.com", "C", "Saved accounts", "Crypto.com", Color(0xFF91BEFF));
 
     fun matches(value: String): Boolean = when (this) {
         KRAKEN -> value.contains("kraken", true)
         AQUA -> !value.contains("perp", true) && (value.contains("aqua", true) || value.contains("match", true))
         IBKR -> value.contains("ibkr", true) || value.contains("interactive", true)
+        CRYPTO_COM -> value.trim().lowercase() in setOf("crypto.com", "crypto_com", "cryptocom", "crypto com", "crypto-com")
         ROBINHOOD -> value.contains("robinhood", true)
     }
 }
@@ -228,7 +236,7 @@ internal fun BrokerRoomCarousel(model: ChaseModel, navigate: (ChaseDestination) 
             }, contentAlignment = Alignment.Center) {
                 rooms.forEachIndexed { index, room ->
                     val front = selected == index
-                    val offset = Math.floorMod(index - selected + 2, 4) - 2
+                    val offset = roomDistance(index, selected.toFloat()).toInt()
                     val entered = expanded && front
                     val cardShape = remember { RoundedCornerShape(25.dp) }
                     var filter by rememberSaveable { mutableStateOf(RoomFilter.Active) }
@@ -279,7 +287,7 @@ internal fun BrokerRoomCarousel(model: ChaseModel, navigate: (ChaseDestination) 
                             shadowElevation = 16.dp.toPx()
                             this.shape = cardShape
                             clip = true
-                            val step = ((index - rotation.value + 2f) % 4f + 4f) % 4f - 2f
+                            val step = roomDistance(index, rotation.value)
                             val distance = abs(step).coerceAtMost(1f)
                             transformOrigin = TransformOrigin(.5f, 1f)
                             val zoom = if (inside) depth.value else 1f
@@ -348,7 +356,7 @@ internal fun BrokerRoomCarousel(model: ChaseModel, navigate: (ChaseDestination) 
                                 }
                             }
                             if (model.brokers == null) {
-                                Text(if (model.dashboardLoading || model.busy) "Loading accounts…" else "Accounts unavailable. Refresh to retry.")
+                                Text(if (model.dashboardLoading || model.busy) "Loading accounts…" else model.rosterNotice ?: "Accounts unavailable. Refresh to retry.")
                             } else if (visible.isEmpty() && filter == RoomFilter.Active && roster.isNotEmpty()) {
                                 Text("No active accounts. Choose All to review existing records.", color = Color.LightGray)
                             } else AccountDeck(visible, chosen ?: model.selectedBroker?.takeIf { key -> visible.any { it.key() == key } },
@@ -375,12 +383,13 @@ internal fun BrokerRoomCarousel(model: ChaseModel, navigate: (ChaseDestination) 
                                     AquaEvidence(model, account)
                                 } else {
                                     AccountRoomDetail(account, room, if (active) model.scopedTrades() else emptyList())
+                                    if (active && room == RoomBroker.IBKR) BridgeDetail(model, account)
                                     if (active && room == RoomBroker.ROBINHOOD) {
                                         val binding = discoverBinding(model.brokers.orEmpty(), account.key(), model.customer?.userId)
                                         if (binding?.key?.broker == "robinhood") {
                                             TextButton(enabled = !model.busy && model.reading == null,
                                                 onClick = { model.syncRobinhood(binding) }) {
-                                                Text("Sync selected Robinhood connection", color = room.accent)
+                                                Text("Sync all accounts on this Robinhood connection", color = room.accent)
                                             }
                                         }
                                     }
@@ -442,10 +451,10 @@ internal fun BrokerRoomCarousel(model: ChaseModel, navigate: (ChaseDestination) 
                     fun buttonStyle() = Modifier.size(44.dp).background(Color.White.copy(.07f), CircleShape)
                         .border(1.dp, Color.White.copy(.25f), CircleShape)
                     IconButton(onClick = { turn-- }, modifier = buttonStyle().semantics { contentDescription = "Previous broker" }) { Text("←", fontSize = 22.sp) }
-                    Canvas(Modifier.size(58.dp, 5.dp)) {
+                    Canvas(Modifier.size((10 + 12 * rooms.size).dp, 5.dp)) {
                         var left = 0f
                         rooms.indices.forEach { i ->
-                            val step = abs(((i - rotation.value + 2f) % 4f + 4f) % 4f - 2f)
+                            val step = abs(roomDistance(i, rotation.value))
                             val weight = (1f - step).coerceIn(0f, 1f)
                             val width = (5 + 17 * weight).dp.toPx()
                             drawRoundRect(lerp(Color.White.copy(.3f), color, weight), Offset(left, 0f),

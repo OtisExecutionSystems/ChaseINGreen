@@ -20,6 +20,7 @@ internal data class BrokerInventory(val records: List<String>, val onboardingOwn
     val retries: Map<Int, String> = emptyMap(), val verified: Boolean = false, val krakenLinks: Map<Int,SpotLink> = emptyMap())
 
 internal val RoomBroker.inventoryPath get() = when (this) {
+    RoomBroker.CRYPTO_COM -> error("No saved Crypto.com connection endpoint")
     RoomBroker.KRAKEN -> "/crypto-brokers/kraken/connections"
     RoomBroker.AQUA -> "/match-trader/readonly/intakes"
     RoomBroker.IBKR -> "/ibkr/enrollment/connections"
@@ -30,6 +31,10 @@ internal val RoomBroker.inventoryPath get() = when (this) {
 internal fun BrokerConnections(model: ChaseModel, room: RoomBroker) {
     val owner = model.customer?.userId ?: return
     if (!ChaseAccessPolicy.brokerRoom(model.customer)) return
+    if (room == RoomBroker.CRYPTO_COM) {
+        Text("Refresh accounts checks saved records only. Direct Crypto.com sync and sign-in are unavailable here.")
+        return
+    }
     var open by remember(owner, room) { mutableStateOf(false) }
     TextButton(onClick = { open = !open }) { Text("Connect / manage broker", color = room.accent) }
     if (!open) return

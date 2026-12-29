@@ -28,6 +28,15 @@ internal fun retryDelayMs(value: String?, now: java.time.Instant = java.time.Ins
 internal fun aquaPath(sync: Boolean) = if (sync) "/match-trader/accounts/sync" else "/match-trader/positions"
 
 // Only allowlisted classes may leave the HTTP layer. Never log response bodies or URLs.
+internal fun robinFailure(detail: String): String = when (detail) {
+    "Robinhood read unavailable: SIGNATURE_REJECTED" -> "Check the paired signing key in Robinhood settings."
+    "Robinhood read unavailable: AUTH_REJECTED" -> "Check Robinhood authorization and the signing clock."
+    "Robinhood read unavailable: PERMISSION_DENIED" -> "Check Robinhood crypto read permissions."
+    "Robinhood read unavailable: PROVIDER_UNAVAILABLE" -> "Robinhood is unavailable. Retry later."
+    "Robinhood read unavailable: NORMALIZATION_FAILURE" -> "Robinhood returned an unreadable account report."
+    else -> "Robinhood refresh unavailable. Check saved connection status before retrying."
+}
+
 internal fun movementFailure(body: String): String = when (
     runCatching { JSONObject(body).optString("detail") }.getOrNull()
 ) {
@@ -67,17 +76,21 @@ internal class ChaseApi {
             "/me" -> "profile"
             "/me/google-play-subscription/context" -> "play_context"
             "/me/google-play-subscription/sync" -> "play_sync"
+            "/trades/open" -> "open_trades"
             "/broker-accounts" -> "account_roster"
             "/match-trader/readonly/intakes" -> "aqua_connections"
             "/crypto-brokers/kraken/connections" -> "kraken_connections"
             "/crypto-brokers/robinhood/connections" -> "robinhood_connections"
+            "/ibkr/accounts" -> "ibkr_summary"
+            "/ibkr/health" -> "ibkr_health"
             "/ibkr/enrollment/connections" -> "ibkr_connections"
             "/match-trader/positions" -> "aqua_snapshot"
             "/match-trader/accounts/sync" -> "aqua_sync"
             "/match-trader/instruments" -> "aqua_instruments"
             "/crypto-brokers/kraken/sync" -> "kraken_snapshot"
             "/trading-calendar" -> "calendar"
-            else -> if (path.startsWith("/trading-calendar/day/")) "calendar_day" else null
+            else -> if (path.startsWith("/crypto-brokers/robinhood/connections/") && path.endsWith("/refresh")) "robinhood_refresh"
+                else if (path.startsWith("/trading-calendar/day/")) "calendar_day" else null
         }
         val started = elapsed()
         var status = 0
@@ -136,7 +149,10 @@ internal class ChaseApi {
                         if (path == KRAKEN_REVIEW) throw SpotConflict(spotReason(reason))
                         throw BrokerReviewConflict(brokerConflict(reason))
                     }
-                    val failure = if (path=="/crypto-brokers/kraken/sync" && status in setOf(502,503)) runCatching {
+                    val failure = if (status == 503 && path.startsWith("/crypto-brokers/robinhood/connections/") &&
+                        path.endsWith("/refresh")) runCatching {
+                        robinFailure(JSONObject(connection.errorStream.bufferedReader().use { it.readText() }).optString("detail"))
+                    }.getOrNull() else if (path=="/crypto-brokers/kraken/sync" && status in setOf(502,503)) runCatching {
                         val detail=JSONObject(connection.errorStream.bufferedReader().use { it.readText() }).getJSONObject("detail")
                         krakenSyncFailure(detail)
                     }.getOrNull() else if (status == 503 &&
@@ -153,7 +169,7 @@ internal class ChaseApi {
             }
         } finally {
             connection.disconnect()
-            if (BuildConfig.DISCOVER_ACCEPTANCE && operation in listOf("kraken_snapshot","kraken_connections","account_roster"))
+            if (BuildConfig.DISCOVER_ACCEPTANCE && operation != null)
                 android.util.Log.i("CigDiscoverQA","$operation status=$status elapsed_ms=${elapsed()-started}")
             if (operation != null) metric("aws_${operation}_$status", started)
         }
@@ -280,6 +296,7 @@ internal class ChaseApi {
                 item.getString("intake_id").takeIf(::validId)?.let { retries[index] = it }
             }
             when (room) {
+                RoomBroker.CRYPTO_COM -> error("No Crypto.com connection inventory")
                 RoomBroker.AQUA -> "••••" + item.getString("intake_id").takeLast(6) + " · " + item.getString("state")
                 RoomBroker.KRAKEN -> safeAccountLabel(item.getString("connection_name")) + " · " +
                     (item.text("ownership_type") ?: "Unknown ownership") + " · " + item.getString("status")
@@ -324,7 +341,7 @@ internal class ChaseApi {
                 require(validId(result.getString("id")) && result.get("execution_authorized") == false)
                 "Robinhood key saved · " + result.getString("status")
             }
-            RoomBroker.IBKR -> error("Dedicated enrollment required")
+            RoomBroker.CRYPTO_COM, RoomBroker.IBKR -> error("Dedicated enrollment required")
         }
     }
 
@@ -397,18 +414,19 @@ internal class ChaseApi {
     suspend fun readAqua(token: String, row: BrokerAccount, subject: String, sync: Boolean, internalAccess: Boolean, selected: () -> Boolean): AquaSnapshot {
         val body = aquaIdentity(token, row, subject)
             .put("symbols", JSONArray()).put("include_empty_accounts", false)
-        if (!internalAccess) {
+        val path = if (!internalAccess) {
             require(sync)
             val list = JSONObject(get(RoomBroker.AQUA.inventoryPath, token)).getJSONArray("intakes")
-            val path = row.ownedSyncPath(subject, List(list.length()) {
+            row.ownedSyncPath(subject, List(list.length()) {
                 val item = list.getJSONObject(it)
                 IntakeBinding(item.getString("state"), item.text("native_account_id"),
                     item.text("canonical_account_id"), item.text("connection_id"), item.opt("trade_authorized") == false)
             })
-            require(selected())
-            return decodeAqua(JSONObject(request(path, token, "POST")), row, subject)
+        } else {
+            aquaPath(sync)
         }
-        return decodeAqua(JSONObject(request(aquaPath(sync), token, "POST", body.toString())), row, subject)
+        require(selected())
+        return decodeAqua(JSONObject(request(path, token, "POST", body.toString())), row, subject)
     }
 
     suspend fun addManual(token: String, id: String, broker: String, label: String, balance: Double) {
@@ -423,6 +441,11 @@ internal class ChaseApi {
         require(java.util.UUID.fromString(id).toString() == id && state in listOf("active", "available", "ignored"))
         request("/broker-accounts/$id/participation", token, "PATCH",
             JSONObject().put("participation_state", state).toString())
+    }
+
+    suspend fun ibkrSummary(token: String, row: BrokerAccount, owner: String): BridgeBalances {
+        require(ownerToken(token, owner) && row.owner == owner && validId(row.connectionId))
+        return bridgeBalances(JSONObject(get("/ibkr/accounts?connection_id=" + row.connectionId, token)), row, owner)
     }
 
     suspend fun brokerAccounts(token: String, includeInactive: Boolean = false): List<BrokerAccount> = withContext(Dispatchers.Default) {

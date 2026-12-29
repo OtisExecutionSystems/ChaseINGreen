@@ -8,8 +8,42 @@ class BrokerRoomCarouselTest {
         BrokerAccount(id, broker, "Account", "active", "fresh", null, null, null,
             "active", null, null, null, null, isActive = active)
 
+    @Test fun allRoomsHaveOneCenterAcrossWraps() {
+        val rooms = RoomBroker.entries
+        for (turn in -15..15) {
+            val offsets = rooms.indices.map { roomDistance(it, turn.toFloat()).toInt() }
+            assertEquals(listOf(-2,-1,0,1,2), offsets.sorted())
+            assertEquals(0, offsets[Math.floorMod(turn, rooms.size)])
+        }
+        assertEquals(listOf("crypto"), roomAccounts(listOf(account("crypto", "crypto_com"),
+            account("r", "Robinhood Crypto"), account("c","Coinbase")), RoomBroker.CRYPTO_COM, false).map { it.id })
+    }
+
+    @Test fun bridgeIdentityAndNullAmounts() {
+        val row = account("00000000-0000-4000-8000-000000000001", "ibkr").copy(
+            connectionId="00000000-0000-4000-8000-000000000002", accountId="synthetic", owner="owner")
+        val item = org.json.JSONObject().put("id", row.id).put("user_id", row.owner)
+            .put("account_id",row.accountId).put("broker_connection_id",row.connectionId)
+            .put("visible",true).put("snapshot_observed_at","2026-01-01T00:00:00Z")
+            .put("summary",org.json.JSONObject().put("cash_balance",0).put("currency","USD"))
+        val items = org.json.JSONArray().put(item)
+        val data = org.json.JSONObject().put("broker","ibkr").put("accounts",items)
+        fun read() = bridgeBalances(data,row,"owner")
+        assertEquals(listOf(0.0,null,null,null,null),read().amounts)
+        assertEquals(true, read().retained)
+        for (field in listOf("id","user_id","account_id","broker_connection_id","visible")) {
+            val old = item.get(field)
+            item.put(field,"other")
+            assertEquals(true,runCatching { read() }.isFailure)
+            item.put(field,old)
+        }
+        items.put(item)
+        assertEquals(true,runCatching { read() }.isFailure)
+        assertEquals(robinFailure(""),robinFailure("sensitive"))
+    }
+
     @Test fun appleProviderOrderAndStableAccountsRemainSeparate() {
-        assertEquals(listOf(RoomBroker.KRAKEN, RoomBroker.AQUA, RoomBroker.IBKR, RoomBroker.ROBINHOOD), RoomBroker.entries)
+        assertEquals(listOf(RoomBroker.KRAKEN, RoomBroker.AQUA, RoomBroker.IBKR, RoomBroker.ROBINHOOD, RoomBroker.CRYPTO_COM), RoomBroker.entries)
         val all = listOf(account("personal-a", "IBKR"), account("business", "IBKR"),
             account("personal-b", "Interactive Brokers"), account("historical", "IBKR", false),
             account("funded", "Aqua / MatchTrader"))
