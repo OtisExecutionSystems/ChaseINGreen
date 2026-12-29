@@ -112,6 +112,12 @@ internal fun spotResults(j: JSONObject, draft: SpotRequest, diagnostic: (String)
             require(pair.matches(Regex("[A-Z0-9.]{1,37}USD")))
             val quantity=p.numberString("managed_quantity",positive=true)
             append("\nManaged position · $pair · quantity $quantity")
+            if (!p.isNull("entry_cost")) {
+                append("\nTotal entry cost including fee · USD ${p.numberString("entry_cost", positive=true)}")
+            }
+            if (p.opt("protection") == "verified" && !p.isNull("verified_trigger")) {
+                append("\nVerified stop trigger · USD ${p.numberString("verified_trigger", positive=true)}")
+            }
         }
         append("\n$protection · session realized USD ${signedAmount("realized_net")}")
         if (p.opt("stopped")!=false) append(" · entry stopped")
