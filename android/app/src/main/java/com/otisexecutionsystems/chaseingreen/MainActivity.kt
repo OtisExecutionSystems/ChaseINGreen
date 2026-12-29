@@ -741,7 +741,10 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         loadAccounts(token)
         val refreshed=resolveSelection(brokers.orEmpty(),row.key())
         check(refreshed?.krakenEligible(subject)==true && refreshed.matchesReceipt(row,receipt.captured))
-        "Snapshot confirmed. Refresh saved status and use New Trade to select this account."
+        "Saved holdings confirmed · ${receipt.captured}" +
+            (if (receipt.historyComplete) "" else " · History incomplete") +
+            (if (receipt.valued) "" else " · Valuation incomplete") +
+            ". Refresh saved status."
     }
 
     fun syncKraken(row: BrokerAccount) = run {
@@ -763,6 +766,9 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         val start = elapsed()
         val receipt = try {
             withContext(Dispatchers.IO) { api.syncKraken(token, row, owner) }
+        } catch (ex: KrakenRetry) {
+            if (accepts()) message=krakenFailure(ex)
+            return@run
         } catch (ex: ApiStatus) {
             if (!accepts()) return@run
             brokerRetry[key] = elapsed() + maxOf(ex.retryMs, 30_000L)

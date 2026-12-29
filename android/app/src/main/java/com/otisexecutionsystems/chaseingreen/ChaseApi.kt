@@ -58,6 +58,8 @@ internal fun ownerToken(token: String, owner: String): Boolean = tokenAudienceMa
 
 /** Owner-scoped AWS requests. Redirects are disabled for bearer-authenticated traffic. */
 internal class ChaseApi {
+    private val krakenRefresh = KrakenRefresh()
+
     private suspend fun request(path: String, accessToken: String, method: String, body: String? = null): String = withContext(Dispatchers.IO) {
         require(path.startsWith("/") && !path.startsWith("//"))
         val connection = URL(BuildConfig.API_BASE + path).openConnection() as HttpURLConnection
@@ -136,8 +138,7 @@ internal class ChaseApi {
                     }
                     val failure = if (path=="/crypto-brokers/kraken/sync" && status in setOf(502,503)) runCatching {
                         val detail=JSONObject(connection.errorStream.bufferedReader().use { it.readText() }).getJSONObject("detail")
-                        val stage=detail.optString("stage").takeIf { it in listOf("PERMISSIONS","NORMALIZATION","SYSTEM_STATUS","BALANCE_EX","MARKS","SNAPSHOT","COMMIT","RESPONSE") } ?: "unknown"
-                        if (detail.opt("sqlstate")=="42501") "$stage database permission denied" else stage
+                        krakenSyncFailure(detail)
                     }.getOrNull() else if (status == 503 &&
                         path.startsWith("$DISCOVER_MARKET/movements?")) runCatching {
                         connection.errorStream?.use { stream ->
@@ -340,11 +341,16 @@ internal class ChaseApi {
     suspend fun syncKraken(token: String, row: BrokerAccount, subject: String, recovery:SpotLink?=null): KrakenReceipt {
         val claims = JSONObject(String(Base64.decode(token.split(".")[1], Base64.URL_SAFE or Base64.NO_WRAP)))
         require(tokenAudienceMatches(token) && claims.getString("sub") == subject)
-        if (recovery==null) require(row.krakenEligible(subject)) else {
-            require(row.recoverableKraken(subject,recovery))
-            if (recovery !in connectionStatus(token,RoomBroker.KRAKEN).krakenLinks.values)
+        if (recovery==null) require(row.krakenEligible(subject))
+        else require(row.recoverableKraken(subject,recovery))
+        return krakenRefresh.run(subject,row.key(),requireNotNull(row.accountType)) {
+            if (recovery!=null && recovery !in connectionStatus(token,RoomBroker.KRAKEN).krakenLinks.values)
                 throw KrakenReadbackChanged()
+            requestKrakenSnapshot(token,row)
         }
+    }
+
+    private suspend fun requestKrakenSnapshot(token:String,row:BrokerAccount):KrakenReceipt {
         val payload = JSONObject().put("connection_id", row.connectionId)
         val result = JSONObject(request("/crypto-brokers/kraken/sync", token, "POST", payload.toString()))
         val binding = result.getJSONObject("connection")
@@ -352,6 +358,7 @@ internal class ChaseApi {
         val truth = result.getJSONObject("broker_truth")
         val status = result.getString("sync_status")
         val captured = krakenCapture(summary.getString("captured_at"))
+        checkKrakenReadback(result,captured)
         val now = java.time.Instant.now()
         require(result.get("success") == true && binding.getString("provider") == "kraken" &&
             binding.get("is_active") == true && binding.getString("connection_id") == row.connectionId &&

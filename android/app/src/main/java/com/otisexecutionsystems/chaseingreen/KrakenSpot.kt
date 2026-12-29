@@ -344,9 +344,60 @@ internal fun spotEvidence(payload: JSONObject): List<String> {
 internal data class SpotLink(val id:String,val kind:String,val state:String)
 
 internal class KrakenReadbackChanged : Exception()
+internal class KrakenRetry(val seconds:Long):Exception()
+
+internal fun checkKrakenReadback(result:JSONObject,captured:Instant) {
+    // Previous servers still require the independent account roster comparison.
+    if (!result.has("snapshot_readback")) return
+    val receipt=result.getJSONObject("snapshot_readback")
+    require(receipt.opt("verified")==true && krakenCapture(receipt.getString("captured_at"))==captured)
+}
+
+internal fun krakenSyncFailure(detail:JSONObject):String {
+    val stage=detail.optString("stage").takeIf { it in setOf("PERMISSIONS","NORMALIZATION","SYSTEM_STATUS",
+        "BALANCE_EX","MARKS","SNAPSHOT","COMMIT","READBACK","RESPONSE") } ?: "unknown"
+    val action=when(detail.opt("operation")) {
+        "INSERT_SNAPSHOT" -> " · insert"
+        "UPDATE_SNAPSHOT" -> " · update"
+        else -> ""
+    }
+    val reason=if(detail.opt("sqlstate")=="42501") " database permission denied" else ""
+    return stage+action+reason
+}
+
+/** One in-flight snapshot per signed-in owner and canonical account, including recovery. */
+internal class KrakenRefresh(private val clock:()->Long=::elapsed) {
+    private data class Scope(val owner:String,val key:AccountKey,val kind:String)
+    private val running=mutableMapOf<Scope,CompletableDeferred<KrakenReceipt>>()
+    private val retryAt=mutableMapOf<Scope,Long>()
+    suspend fun run(owner:String,key:AccountKey,kind:String,read:suspend ()->KrakenReceipt):KrakenReceipt {
+        val scope=Scope(owner,key,kind)
+        val mine=CompletableDeferred<KrakenReceipt>()
+        val active=synchronized(this) {
+            val now=clock()
+            retryAt.entries.removeAll { it.value<=now }
+            retryAt[scope]?.let { throw KrakenRetry((it-now+999)/1000) }
+            running.getOrPut(scope){mine}
+        }
+        if (active!==mine) return active.await()
+        try {
+            return read().also { mine.complete(it) }
+        } catch (e:Throwable) {
+            if (e is ApiStatus || e is java.io.IOException || e is CancellationException) {
+                val wait=maxOf((e as? ApiStatus)?.retryMs ?: 0L,30_000L)
+                synchronized(this) { retryAt[scope]=clock()+wait+kotlin.random.Random.nextLong(1000) }
+            }
+            mine.completeExceptionally(e)
+            throw e
+        } finally {
+            synchronized(this) { running.remove(scope) }
+        }
+    }
+}
 internal fun krakenFailure(error:Exception):String = when(error) {
     is Unauthorized -> "Session expired. Sign in again."
     is AccessDenied -> "Account access denied."
+    is KrakenRetry -> "Retry this Kraken account in ${error.seconds} seconds."
     is KrakenReadbackChanged -> "Saved connection changed. Refresh saved status."
     is ApiStatus -> "HTTP ${error.code} Â· ${error.failure}"
     is java.net.UnknownHostException -> "Service address unavailable. Check the network."

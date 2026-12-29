@@ -1,6 +1,7 @@
 package com.otisexecutionsystems.chaseingreen
 
 import org.json.JSONObject
+import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.Instant
@@ -60,6 +61,45 @@ class KrakenSpotTest {
         assertTrue("fees USD 1" in spotEvidence(j).last())
         j.getJSONObject("spot_evidence").getJSONArray("outcomes").getJSONObject(0).put("net","1")
         assertTrue("unavailable" in spotEvidence(j).single())
+    }
+    @Test fun refreshCoalescesOnlyExactOwnerAndBinding() = runBlocking {
+        var clock=100L
+        val gate=KrakenRefresh { clock }
+        val key=AccountKey("id","kraken","c","id","c")
+        var calls=0
+        val paused=CompletableDeferred<Unit>()
+        val expected=KrakenReceipt(now,false,true)
+        val pending=List(2) {
+            async(start=CoroutineStart.UNDISPATCHED) {
+                gate.run("owner",key,"personal"){calls++; paused.await();expected}
+            }
+        }
+        assertEquals(1,calls)
+        gate.run("owner",key.copy(connection="b"),"business"){calls++;expected}
+        gate.run("second",key,"personal"){calls++;expected}
+        assertEquals(3,calls)
+        paused.complete(Unit)
+        assertEquals(listOf(expected,expected),pending.awaitAll())
+        try {gate.run("owner",key,"personal"){throw ApiStatus(429,90000)};fail()}
+        catch (_:ApiStatus) {}
+        clock+=89000
+        try {gate.run("owner",key,"personal"){error("sent too early")};fail()}
+        catch (e:KrakenRetry) {assertTrue(e.seconds>=1)}
+        assertEquals(expected,gate.run("owner",key.copy(connection="b"),"business"){expected})
+        clock+=2100
+        assertEquals(expected,gate.run("owner",key,"personal"){expected})
+    }
+    @Test fun syncReceiptChecksExactCaptureAndSafeFailureFields() {
+        val receipt=JSONObject().put("verified",true).put("captured_at",now.toString())
+        val result=JSONObject().put("snapshot_readback",receipt)
+        checkKrakenReadback(result,now)
+        assertThrows(IllegalArgumentException::class.java){checkKrakenReadback(result,now.plusMillis(1))}
+        receipt.put("verified",false)
+        assertThrows(IllegalArgumentException::class.java){checkKrakenReadback(result,now)}
+        val error=JSONObject().put("stage","SNAPSHOT").put("operation","UPDATE_SNAPSHOT").put("sqlstate","42501")
+        assertEquals("SNAPSHOT · update database permission denied",krakenSyncFailure(error))
+        error.put("operation","private").put("stage","READBACK")
+        assertEquals("READBACK database permission denied",krakenSyncFailure(error))
     }
     @Test fun onceOnly() {
         val review=request.review(preview(),now)
