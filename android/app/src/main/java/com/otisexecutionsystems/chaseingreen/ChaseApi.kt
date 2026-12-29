@@ -262,6 +262,13 @@ internal class ChaseApi {
         val binding = if (room == RoomBroker.ROBINHOOD)
             response.text("onboarding_owner")?.takeIf(::validPlayBinding) else null
         val retries = mutableMapOf<Int, String>()
+        val health = if (room == RoomBroker.IBKR && items.length() > 0) {
+            try { JSONObject(get("/ibkr/health", token)) }
+            catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+            catch (auth: Unauthorized) { throw auth }
+            catch (denied: AccessDenied) { throw denied }
+            catch (_: Exception) { null }
+        } else null
         val records = List(items.length()) { index ->
             val item = items.getJSONObject(index)
             if (room == RoomBroker.AQUA && item.opt("credential_retained") == true &&
@@ -274,7 +281,8 @@ internal class ChaseApi {
                 RoomBroker.KRAKEN -> safeAccountLabel(item.getString("connection_name")) + " · " +
                     (item.text("ownership_type") ?: "Unknown ownership") + " · " + item.getString("status")
                 RoomBroker.IBKR -> safeAccountLabel(item.getString("label")) +
-                    if (item.getBoolean("active")) " · Active" else " · Inactive"
+                    if (item.opt("active") == true) " · Enrolled\n" +
+                        ibkrBridgeStatus(item.optString("connection_id"), health) else " · Inactive"
                 RoomBroker.ROBINHOOD -> safeAccountLabel(item.getString("name")) + " · " + item.getString("status")
             }
         }
