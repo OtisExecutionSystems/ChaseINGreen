@@ -133,12 +133,25 @@ internal suspend fun decodeAqua(json: JSONObject, row: BrokerAccount, subject: S
     read
 }
 
+internal fun aquaWaitSeconds(deadline: Long, now: Long): Long {
+    val remaining = deadline - now
+    return if (remaining <= 0) 0 else 1 + (remaining - 1) / 1000
+}
+
 private val dateFormat = DateTimeFormatter.ofPattern("MMM d, yyyy · HH:mm:ss z").withZone(ZoneId.systemDefault())
 
 @Composable
 internal fun AquaEvidence(model: ChaseModel, account: BrokerAccount) {
     val key = account.key()
     val read = model.aquaReads[key]
+    val deadline = model.aquaSyncDeadline(key)
+    var seconds by remember(key, deadline) { mutableLongStateOf(aquaWaitSeconds(deadline, elapsed())) }
+    LaunchedEffect(key, deadline) {
+        while (seconds > 0) {
+            delay((deadline - elapsed()).coerceIn(1L, 1000L))
+            seconds = aquaWaitSeconds(deadline, elapsed())
+        }
+    }
     var now by remember(key, read, account) { mutableStateOf(Instant.now()) }
     LaunchedEffect(key, read, account) {
         val limits = read?.limits ?: account.limits
@@ -160,8 +173,10 @@ internal fun AquaEvidence(model: ChaseModel, account: BrokerAccount) {
         }
         Text(if (model.aquaReads[key] != null && direct == null && model.reading != key)
             "Previous broker read expired or superseded." else model.aquaMessages[key] ?: "Select an eligible connected account for a broker read.")
-        TextButton(enabled = !model.busy && model.reading == null && account.aquaEligible(model.customer?.userId),
-            onClick = { model.readAqua(account, true) }) { Text("Sync selected account", color = accent) }
+        TextButton(enabled = seconds == 0L && !model.busy && model.reading == null && account.aquaEligible(model.customer?.userId),
+            onClick = { model.readAqua(account, true) }) {
+            Text(if (seconds > 0) "Sync available in ${seconds}s" else "Sync selected account")
+        }
         if (direct != null) {
             Text("Broker read · " + dateFormat.format(direct.observed), color = accent)
             (account.snapshotAt ?: account.lastSync)?.let { Text("Roster observation · " + it, color = Color.LightGray) }

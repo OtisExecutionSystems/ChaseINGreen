@@ -164,8 +164,10 @@ internal class DiscoverIndex(private val snapshot: List<List<ScanRow>>, orders: 
 
 internal val publicCatalogs = setOf("kraken","crypto_com","coinbase")
 internal fun MovementInstrument.validListing(deadline: Instant, now: Instant) =
-    now < deadline || (provider in publicCatalogs && movementAccount == null &&
-        movementConnection == null && now < deadline.plusSeconds(270))
+    now < deadline || (movementAccount == null && movementConnection == null &&
+        (provider in publicCatalogs || (provider == "ibkr" && listingEvidence?.scope == "public" &&
+            listingEvidence.availability == "market_only" && product == "STK" && currency == "USD")) &&
+        now < deadline.plusSeconds(270))
 
 // A changing price or volume must not invalidate a tap. Revalidate the exact listing,
 // including provider, contract, product and owner binding. Never copy a quote to a ticket.

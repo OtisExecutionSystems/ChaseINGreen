@@ -205,7 +205,7 @@ internal fun decodeAccount(data: JSONObject, binding: DiscoverBinding, now: Doub
 
 // Market access is independent of enrollment. RoomBroker.AQUA is Match-Trader only.
 internal val movementProviders = listOf("ibkr", "robinhood", "crypto_com", "match_trader",
-    "aqua_perps", "kraken", "coinbase")
+    "kraken", "coinbase", "aqua_perps")
 
 internal val foregroundProviders = setOf("match_trader", "robinhood")
 
@@ -364,8 +364,8 @@ internal fun decodeMovements(body: org.json.JSONObject, provider: String, now: I
 
 internal fun MovementCatalog.availabilityIssue(source: String): String? = when {
     supplied == 0 -> when (source) {
-        "aqua_perps" -> "No authorized markets returned. Check the Aqua Perps connection and recent marks."
-        "ibkr" -> "No contracts returned. Check IBKR bridge access and the latest snapshot."
+        "aqua_perps" -> "No Aqua Perps markets are available right now."
+        "ibkr" -> "IBKR listings are temporarily unavailable. Try refreshing."
         "match_trader" -> "No symbols returned. Check Match-Trader account access and sync."
         "robinhood" -> "No pairs returned. Check Robinhood access and sync."
         else -> "No listings returned. Refresh to retry."

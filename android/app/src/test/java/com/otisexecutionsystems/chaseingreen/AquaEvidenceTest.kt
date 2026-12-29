@@ -5,6 +5,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AquaEvidenceTest {
+    @Test fun cooldownUsesTheActualDeadlineAndRoundsUp() {
+        assertEquals(121L, aquaWaitSeconds(122001L, 2000L))
+        assertEquals(1L, aquaWaitSeconds(122001L, 122000L))
+        assertEquals(0L, aquaWaitSeconds(122001L, 122001L))
+        assertEquals(0L, aquaWaitSeconds(122001L, 130000L))
+    }
+
     private val at = Instant.parse("2026-12-17T15:30:00Z")
     private val uuid = "00000000-0000-0000-0000-000000000001"
     private val row = BrokerAccount(uuid, "aqua_funded", "A", "connected", "stale", uuid, null, null,

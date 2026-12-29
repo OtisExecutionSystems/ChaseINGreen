@@ -5,6 +5,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiscoverMovementsTest {
+    @Test fun publicIbkrListingIsSearchableAndCannotGrantAccountAccess() {
+        assertEquals("aqua_perps", movementProviders.last())
+        val body = org.json.JSONObject("""{"provider":"ibkr","execution_authority":false,"instruments":[
+          {"provider":"ibkr","native":"320227571","symbol":"QQQ","product":"STK","currency":"USD",
+           "listing_scope":"public","availability":"market_only","price":null,"execution_authority":false}]}""")
+        val now = Instant.ofEpochSecond(100)
+        val catalog = decodeMovements(body, "ibkr", now)
+        assertTrue(catalog.prices.isEmpty())
+        val listing = catalog.unpriced.single()
+        val deadline = now.plusSeconds(30)
+        assertEquals("QQQ", listing.symbol)
+        assertEquals(CatalogAccess.MARKET, listing.accessAt(now, deadline))
+        assertEquals(listing, listing.resolveTicket(deadline, now, emptyList(), catalog.unpriced))
+        assertTrue(listing.validListing(deadline, deadline.plusSeconds(1)))
+        assertFalse(listing.validListing(deadline, deadline.plusSeconds(270)))
+        assertFalse(listing.copy(movementAccount="a", movementConnection="b").validListing(deadline, deadline))
+        assertFalse(listing.copy(listingEvidence=null).validListing(deadline, deadline))
+        assertNull(listing.resolveTicket(deadline, now, emptyList(), listOf(listing.copy(movementAccount="a", movementConnection="b"))))
+    }
+
     @Test fun freshBrokerBasisIsRequiredForNeutral() {
         fun catalog(delivery: String, basis: String, value: String, now: Long = 101) =
             decodeMovements(org.json.JSONObject("""{"provider":"ibkr","execution_authority":false,"instruments":[

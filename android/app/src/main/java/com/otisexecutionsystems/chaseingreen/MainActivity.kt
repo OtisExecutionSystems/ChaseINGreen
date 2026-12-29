@@ -874,10 +874,11 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    private val brokerRetry = mutableMapOf<AccountKey, Long>()
+    private val brokerRetry = mutableStateMapOf<AccountKey, Long>()
     private var rosterGeneration = 0L
     private val recheckBinding = mutableSetOf<AccountKey>()
-    private val syncRetryAt = mutableMapOf<AccountKey, Long>()
+    private val syncRetryAt = mutableStateMapOf<AccountKey, Long>()
+    fun aquaSyncDeadline(key: AccountKey) = maxOf(syncRetryAt[key] ?: 0L, brokerRetry[key] ?: 0L)
     private val retryAt = mutableMapOf<AccountKey, Long>()
     var reading by mutableStateOf<AccountKey?>(null)
         private set
@@ -906,9 +907,9 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         val epoch = selectionEpoch
         fun stillSelected() = epoch == selectionEpoch && selectedBroker == key && customer?.userId == owner &&
             ChaseAccessPolicy.brokerRoom(customer)
-        val wait = maxOf((if (explicit) syncRetryAt else retryAt)[key] ?: 0L, brokerRetry[key] ?: 0L) - elapsed()
+        val wait = (if (explicit) aquaSyncDeadline(key) else maxOf(retryAt[key] ?: 0L, brokerRetry[key] ?: 0L)) - elapsed()
         if (wait > 0) {
-            if (explicit) aquaMessages[key] = "Next read available in " + (wait / 1000 + 1) + " seconds."
+            if (explicit) aquaMessages[key] = "Waiting to refresh this account."
             return
         }
         passiveRead = !explicit
@@ -978,7 +979,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                 }
                 aquaMessages[key] = when {
                     ex is ApiStatus && ex.code == 409 -> "Account binding or refresh conflict. Check account status."
-                    ex is ApiStatus && ex.code == 429 -> "Broker rate limit reached. Retained observations are stale."
+                    ex is ApiStatus && ex.code == 429 -> "Aqua refresh was rate limited. Saved data may be out of date."
                     explicit -> "Synchronization unconfirmed · " + reason
                     else -> "Broker read failed · " + reason
                 }
@@ -2685,11 +2686,16 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
         sources.flatMap {
             // Only public listing names may survive a transient refresh failure. Quotes and
             // account-bound instruments retain their own strict validity checks.
-            val catalog = model.unpricedCache[it]?.takeIf { cached ->
-                clock < cached.first || (it in publicCatalogs && clock < cached.first.plusSeconds(270))
-            }
-            if (catalog == null) emptyList() else (if (clock < catalog.first) catalog.second else catalog.second.filter { item -> item.movementAccount == null }.map { item -> item.copy(volume = null) }) +
-                model.movementCache[it].orEmpty().filter { row -> !row.current(clock) && (clock < catalog.first || row.movementAccount == null) }.map { row -> row.instrument() }
+            val catalog = model.unpricedCache[it] ?: return@flatMap emptyList()
+            val deadline = catalog.first
+            val fresh = clock < deadline
+            val names = if (fresh) catalog.second else catalog.second
+                .filter { item -> item.validListing(deadline, clock) }
+                .map { item -> item.copy(volume = null) }
+            names + model.movementCache[it].orEmpty().filter { row -> !row.current(clock) }
+                .map { row -> row.instrument() }
+                .filter { item -> fresh || item.validListing(deadline, clock) }
+                .map { item -> if (fresh) item else item.copy(volume = null) }
         }
     } }
     var sort by androidx.compose.runtime.saveable.rememberSaveable(owner) { mutableStateOf(DiscoverSort.Movement) }
@@ -2846,7 +2852,7 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                 }
             }
             if (unpriced.isNotEmpty()) item(key = "$rank-unpriced") {
-                Text("Price unavailable", color = Color.LightGray)
+                Text(if (sources.singleOrNull() == "ibkr") "IBKR listings without a current quote" else "Price unavailable", color = Color.LightGray)
                 DiscoverStrip(unpriced, controls, { it.identity }) { listing ->
                     TextButton(enabled = listing.listingEvidence?.restricted != true, onClick = { trade(listing) }) {
                         Text(listOfNotNull(listing.symbol, "—", marketSource(listing.provider), listing.product,
