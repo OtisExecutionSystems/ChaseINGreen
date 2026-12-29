@@ -2,8 +2,7 @@ package com.otisexecutionsystems.chaseingreen
 
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.activity.ComponentActivity
-import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import java.time.Instant
@@ -12,7 +11,7 @@ import kotlinx.coroutines.delay
 import org.json.JSONObject
 
 internal data class BridgeBalances(val observed: Instant, val currency: String?,
-    val amounts: List<Double?>, val retained: Boolean, val historyComplete: Boolean)
+    val amounts: List<Double?>, val retained: Boolean, val history: String)
 
 internal fun bridgeBalances(data: JSONObject, row: BrokerAccount, owner: String): BridgeBalances {
     require(data.get("broker") == "ibkr" && RoomBroker.IBKR.matches(row.broker) &&
@@ -29,7 +28,13 @@ internal fun bridgeBalances(data: JSONObject, row: BrokerAccount, owner: String)
         .map { (summary.opt(it) as? Number)?.toDouble()?.takeIf(Double::isFinite) }
     return BridgeBalances(observed, currency, amounts,
         item.opt("stale") != false || item.opt("data_state") != "live" || data.opt("success") != true,
-        item.opt("history_status") == "complete")
+        when (item.opt("history_status")) {
+            "recent_selected_account" -> "Recent selected-account history · " +
+                (instantOf(item.optString("history_observed_at"))?.toString() ?: "Time unknown")
+            "not_requested" -> "History not requested by this bridge"
+            "unavailable" -> "Bridge history unavailable"
+            else -> "Bridge history unconfirmed"
+        })
 }
 
 @Composable
@@ -40,7 +45,7 @@ internal fun BridgeDetail(model: ChaseModel, account: BrokerAccount) {
         return
     }
     key(owner, account.key()) {
-        val lifecycle = (LocalContext.current as ComponentActivity).lifecycle
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
         var data by remember { mutableStateOf<BridgeBalances?>(null) }
         var status by remember { mutableStateOf("") }
         var refresh by remember { mutableIntStateOf(0) }
@@ -74,7 +79,7 @@ internal fun BridgeDetail(model: ChaseModel, account: BrokerAccount) {
             Text("IBKR observed · " + report.observed)
             listOf("Cash", "Available funds", "Margin requirement", "Maintenance margin", "Excess liquidity")
                 .zip(report.amounts).forEach { (label, amount) -> Text(label + "  " + accountMoney(amount, report.currency)) }
-            Text(if (report.historyComplete) "Bridge history reported complete" else "Bridge history unconfirmed")
+            Text(report.history)
         }
         if (status.isNotEmpty()) Text(status)
         TextButton(enabled = !loading, onClick = { refresh++ }) {

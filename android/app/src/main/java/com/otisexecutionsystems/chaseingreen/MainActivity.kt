@@ -1241,9 +1241,9 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         val stamp = try {
             api.syncRobinhood(token, binding)
         } catch (e: ApiStatus) {
-            if (!matches()) return@run
             val wait = maxOf(e.retryMs, 60_000L)
-            robinRetry[scope] = elapsed() + wait
+            if (customer?.userId == binding.owner) robinRetry[scope] = elapsed() + wait
+            if (!matches()) return@run
             message = when (e.code) {
                 429 -> "Robinhood connection cooling down. Retry in ${wait / 1000 + 1} seconds."
                 409 -> "Robinhood binding conflict. Verify the selected connection before retrying."
@@ -1252,8 +1252,8 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
             }
             return@run
         }
+        if (customer?.userId == binding.owner) robinRetry[scope] = elapsed() + 60_000L
         if (!matches()) return@run
-        robinRetry[scope] = elapsed() + 60_000L
         tradingCalendar = null
         calendarDay = null
         openTrades = null
