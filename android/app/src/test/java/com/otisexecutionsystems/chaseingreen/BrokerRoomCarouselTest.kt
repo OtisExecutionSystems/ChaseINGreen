@@ -31,6 +31,10 @@ class BrokerRoomCarouselTest {
         fun read() = bridgeBalances(data,row,"owner")
         assertEquals(listOf(0.0,null,null,null,null),read().amounts)
         assertEquals(true, read().retained)
+        item.put("history_status", "recent_selected_account")
+        assertEquals("Recent selected-account history · Time unknown", read().history)
+        item.put("history_status", "not_requested")
+        assertEquals("History not requested by this bridge", read().history)
         for (field in listOf("id","user_id","account_id","broker_connection_id","visible")) {
             val old = item.get(field)
             item.put(field,"other")
