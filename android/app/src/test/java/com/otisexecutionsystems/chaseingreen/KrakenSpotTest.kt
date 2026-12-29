@@ -6,6 +6,13 @@ import org.junit.Test
 import java.time.Instant
 
 class KrakenSpotTest {
+    @Test fun syncFailuresUseSafeCategories() {
+        assertTrue(krakenFailure(ApiStatus(503,0,"SNAPSHOT database permission denied")).contains("SNAPSHOT"))
+        assertTrue(krakenFailure(KrakenReadbackChanged()).contains("changed"))
+        assertTrue(krakenFailure(Unauthorized()).contains("Session"))
+        for(e in listOf(java.io.IOException("private"),IllegalArgumentException("private"),Exception("private")))
+            assertFalse(krakenFailure(e).contains("private"))
+    }
     private val now=Instant.parse("2026-12-28T00:00:00Z")
     private val request=SpotRequest("a","c","personal","XBTUSD",true,"1","10","8")
     private fun preview()=JSONObject("""{"intent":"b1849a85-b338-4cab-9c4a-adcb13cdbf23",

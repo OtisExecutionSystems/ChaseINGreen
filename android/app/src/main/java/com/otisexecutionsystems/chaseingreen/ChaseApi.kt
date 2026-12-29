@@ -61,7 +61,7 @@ internal class ChaseApi {
     private suspend fun request(path: String, accessToken: String, method: String, body: String? = null): String = withContext(Dispatchers.IO) {
         require(path.startsWith("/") && !path.startsWith("//"))
         val connection = URL(BuildConfig.API_BASE + path).openConnection() as HttpURLConnection
-        val operation = if (!BuildConfig.DEBUG) null else when (path.substringBefore('?')) {
+        val operation = if (!BuildConfig.DEBUG && !BuildConfig.DISCOVER_ACCEPTANCE) null else when (path.substringBefore('?')) {
             "/me" -> "profile"
             "/me/google-play-subscription/context" -> "play_context"
             "/me/google-play-subscription/sync" -> "play_sync"
@@ -152,6 +152,8 @@ internal class ChaseApi {
             }
         } finally {
             connection.disconnect()
+            if (BuildConfig.DISCOVER_ACCEPTANCE && operation in listOf("kraken_snapshot","kraken_connections","account_roster"))
+                android.util.Log.i("CigDiscoverQA","$operation status=$status elapsed_ms=${elapsed()-started}")
             if (operation != null) metric("aws_${operation}_$status", started)
         }
     }
@@ -340,7 +342,8 @@ internal class ChaseApi {
         require(tokenAudienceMatches(token) && claims.getString("sub") == subject)
         if (recovery==null) require(row.krakenEligible(subject)) else {
             require(row.recoverableKraken(subject,recovery))
-            require(recovery in connectionStatus(token,RoomBroker.KRAKEN).krakenLinks.values)
+            if (recovery !in connectionStatus(token,RoomBroker.KRAKEN).krakenLinks.values)
+                throw KrakenReadbackChanged()
         }
         val payload = JSONObject().put("connection_id", row.connectionId)
         val result = JSONObject(request("/crypto-brokers/kraken/sync", token, "POST", payload.toString()))

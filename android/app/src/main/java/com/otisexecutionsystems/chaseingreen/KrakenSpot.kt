@@ -324,6 +324,22 @@ internal fun spotEvidence(payload: JSONObject): List<String> {
 }
 
 internal data class SpotLink(val id:String,val kind:String,val state:String)
+
+internal class KrakenReadbackChanged : Exception()
+internal fun krakenFailure(error:Exception):String = when(error) {
+    is Unauthorized -> "Session expired. Sign in again."
+    is AccessDenied -> "Account access denied."
+    is KrakenReadbackChanged -> "Saved connection changed. Refresh saved status."
+    is ApiStatus -> "HTTP ${error.code} · ${error.failure}"
+    is java.net.UnknownHostException -> "Service address unavailable. Check the network."
+    is java.net.SocketTimeoutException -> "Request timed out. Check saved status before trying again."
+    is javax.net.ssl.SSLException -> "Secure connection failed."
+    is java.io.IOException -> "Connection interrupted. Check saved status."
+    is org.json.JSONException -> "Incomplete server response. Refresh saved status."
+    is IllegalArgumentException -> "Account or receipt verification failed. Refresh saved status."
+    is IllegalStateException -> "Account state changed or another operation is active."
+    else -> "Unable to verify this connection. Refresh saved status."
+}
 internal fun spotLinks(items:org.json.JSONArray):Map<Int,SpotLink> {
     val rows=(0 until items.length()).map { items.getJSONObject(it) }
     val counts=rows.groupingBy { it.optString("connection_id").lowercase() }.eachCount()
@@ -396,11 +412,7 @@ internal fun KrakenCheck(model:ChaseModel,link:SpotLink) {
                 history=response
             } catch (e: CancellationException) { throw e }
             catch (e:Exception) {
-                message=when(e) {
-                    is AccessDenied -> "Account access denied."
-                    is ApiStatus -> "Kraken check unavailable (HTTP ${e.code}). Check the binding."
-                    else -> "Unable to verify this connection. Refresh saved status."
-                }
+                message=krakenFailure(e)
             } finally {busy=false}
         }
     }
@@ -420,8 +432,7 @@ internal fun KrakenCheck(model:ChaseModel,link:SpotLink) {
                         message=model.recoverSpot(recoverable,link)
                     } catch (e:CancellationException) { throw e }
                     catch (e:Exception) {
-                        message=if(e is ApiStatus) "Sync unconfirmed · HTTP ${e.code} · ${e.failure}. Refresh saved status."
-                            else "Sync unconfirmed. Check saved status and the account list."
+                        message="Sync unconfirmed · ${krakenFailure(e)}"
                     } finally { busy=false }
                 }
             },enabled=!busy) {Text("Sync holdings")}},
