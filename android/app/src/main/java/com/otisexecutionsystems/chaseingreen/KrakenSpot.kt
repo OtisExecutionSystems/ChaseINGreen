@@ -74,7 +74,25 @@ internal data class SpotRequest(val account: String, val connection: String, val
         val hash=json.getString("digest")
         require(hash.matches(Regex("[a-f0-9]{64}")))
         val display="${if(buy) "Buy" else "Sell owned"} $q · $pair · limit USD $price · fill or kill\nBid $bid · ask $ask · available $cash ${if(buy) "USD" else "base units"}\nFee ${t.numberString("pct")}% · estimated USD ${t.numberString("fee")}\n$cost"
-        return SpotReview(this,intent,hash,expires,json.get("manual_enabled") as Boolean,display)
+        val estimate = if (buy && !t.isNull("cost_review")) {
+            val c=t.getJSONObject("cost_review")
+            require(c.opt("source")=="TradeVolume" && c.opt("pair")==t.opt("pair") &&
+                c.opt("estimated")==true && c.opt("execution_authority")==false &&
+                c.numberString("taker_pct").toBigDecimal().compareTo(t.numberString("pct").toBigDecimal())==0)
+            val spread=c.numberString("spread",true)
+            require(spread.toBigDecimal().compareTo(ask.toBigDecimal()-bid.toBigDecimal())==0)
+            val breakEven=c.numberString("break_even_bid",true)
+            require(breakEven.toBigDecimal()>=price.toBigDecimal())
+            val enough=c.get("bid_depth_sufficient") as Boolean
+            require(enough==(t.numberString("bid_size").toBigDecimal()>=q.toBigDecimal()))
+            val unwind=if (enough) {
+                val net=c.signedAmount("estimated_unwind_net")
+                require(net.signum()<=0)
+                "Estimated net at current bid USD ${net.toPlainString()}"
+            } else "Insufficient bid size for a full exit estimate"
+            "\nSpread USD $spread · estimated break-even bid USD $breakEven\n$unwind\nAssumes the same taker fee at exit. Prices and fees can change."
+        } else ""
+        return SpotReview(this,intent,hash,expires,json.get("manual_enabled") as Boolean,display+estimate)
     }
 }
 internal class SpotReview(val draft: SpotRequest, private val intent: UUID, private val hash: String,

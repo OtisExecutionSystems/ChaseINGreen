@@ -13,6 +13,20 @@ class KrakenSpotTest {
         "ticket":{"connection":"c","account":"a","scope":"personal","pair":"XXBTZUSD","alternate":"XBTUSD",
         "quote":"ZUSD","side":"buy","price":"10","quantity":"1","stop":"8","available":"15","bid":"9",
         "ask":"10","required":"10.04","fee":"0.04","exit_fee":"0.032","planned_loss":"2.072","pct":"0.4"}}""")
+    @Test fun quoteCostsStayBoundToTheTicket() {
+        val j=preview()
+        val costs=JSONObject("""{"source":"TradeVolume","estimated":true,"execution_authority":false,
+          "pair":"XXBTZUSD","taker_pct":"0.4","spread":"1","break_even_bid":"10.09",
+          "bid_depth_sufficient":true,"estimated_unwind_net":"-1.076"}""")
+        val ticket=j.getJSONObject("ticket").put("cost_review",costs).put("bid_size","1")
+        assertTrue(request.review(j,now).display.contains("-1.076"))
+        ticket.put("bid_size","0.5")
+        assertThrows(IllegalArgumentException::class.java){request.review(j,now)}
+        costs.put("bid_depth_sufficient",false).remove("estimated_unwind_net")
+        assertTrue(request.review(j,now).display.contains("Insufficient bid size"))
+        costs.put("pair","AIOUSD")
+        assertThrows(IllegalArgumentException::class.java){request.review(j,now)}
+    }
     @Test fun onceOnly() {
         val review=request.review(preview(),now)
         assertThrows(IllegalStateException::class.java){review.consume(request.copy(limit="11"),now)}
