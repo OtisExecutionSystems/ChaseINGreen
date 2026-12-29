@@ -120,7 +120,8 @@ internal fun KrakenSpot(model: ChaseModel, account: BrokerAccount, initial: Stri
     var now by remember { mutableStateOf(Instant.now()) }
     val scope=rememberCoroutineScope()
     val draft=SpotRequest(account.id,requireNotNull(account.connectionId),requireNotNull(account.accountType),pair,buy,quantity,price,stop)
-    fun reset() { review=null; confirm=false; message="" }
+    var results by remember { mutableStateOf<JSONObject?>(null) }
+    fun reset() { review=null; confirm=false; message=""; results=null }
     LaunchedEffect(review) {
         while (review!=null) {
             now=Instant.now()
@@ -146,7 +147,10 @@ internal fun KrakenSpot(model: ChaseModel, account: BrokerAccount, initial: Stri
                     }
                 }
                 when {
-                    read -> message=spotResults(result,draft)
+                    read -> {
+                        message=spotResults(result,draft)
+                        results=result
+                    }
                     approved!=null -> message=spotAcknowledgement(result)
                     else -> review=draft.review(result,Instant.now())
                 }
@@ -154,6 +158,7 @@ internal fun KrakenSpot(model: ChaseModel, account: BrokerAccount, initial: Stri
             catch (e: Exception) {
                 message=when {
                     approved!=null -> "Order status uncertain. Do not resend. Check order results and Kraken."
+                    e is SpotConflict -> e.reason
                     e is AccessDenied -> "Verify account access and Kraken key permissions."
                     read -> "Results unavailable. Check Kraken directly before trading."
                     else -> "Review unavailable. Check the USD pair, limit, quantity, balance, permissions and protection."
@@ -186,6 +191,31 @@ internal fun KrakenSpot(model: ChaseModel, account: BrokerAccount, initial: Stri
                 dismissButton={TextButton({confirm=false}){Text("Cancel")}})
         }
         OutlinedButton({send(read=true)},enabled=!busy) { Text("Check order results") }
+        results?.let { report ->
+            key(report) {
+                SpotOrders(report,draft) { change ->
+                    if (!busy) {
+                        busy=true
+                        reset()
+                        message="Outcome uncertain. Do not resend. Check order results."
+                        scope.launch {
+                            try {
+                                val response=model.adminEvidence { api,token ->
+                                    check(account.krakenEligible(model.customer?.userId) && model.selectedBroker==account.key() &&
+                                        model.brokers.orEmpty().singleOrNull { it.key()==account.key() }==account)
+                                    ensureActive()
+                                    api.manageSpotEntry(token,change)
+                                }
+                                if (response.opt("acknowledged")==true && response.opt("reconciliation_required")==true)
+                                    message="Change acknowledged. Check order results for the final status."
+                            } catch (e: CancellationException) { throw e }
+                            catch (_: Exception) { message="Change unverified. Do not resend. Check order results." }
+                            finally { busy=false }
+                        }
+                    }
+                }
+            }
+        }
         if (busy) Text("Checking Kraken…")
         if (message.isNotEmpty()) Text(message)
     }
@@ -254,6 +284,9 @@ internal fun spotCapabilities(j:JSONObject,link:SpotLink,pair:String):String {
 }
 @Composable
 internal fun KrakenCheck(model:ChaseModel,link:SpotLink) {
+    val draft=SpotRequest("",link.id,link.kind,"",true,"","","")
+    var history by remember { mutableStateOf<JSONObject?>(null) }
+    var showHistory by remember { mutableStateOf(false) }
     var pair by remember { mutableStateOf("XXBTZUSD") }
     var message by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -265,17 +298,20 @@ internal fun KrakenCheck(model:ChaseModel,link:SpotLink) {
     fun checkLink(results:Boolean) {
         if (busy) return
         busy=true
-        message=""
+        history=null; showHistory=false; message=""
         scope.launch {
             try {
+                var response: JSONObject?=null
                 message=model.adminEvidence { api,token ->
                     if (results) {
-                        val draft=SpotRequest("",link.id,link.kind,"",true,"","","")
-                        spotResults(api.krakenResults(token,link.id),draft) {
+                        val data=api.krakenResults(token,link.id)
+                        response=data
+                        spotResults(data,draft) {
                             if (BuildConfig.DISCOVER_ACCEPTANCE) android.util.Log.i("CigDiscoverQA",it)
                         }
                     } else api.checkSpotLink(token,link,pair)
                 }
+                history=response
             } catch (e: CancellationException) { throw e }
             catch (e:Exception) {
                 message=when(e) {
@@ -287,7 +323,7 @@ internal fun KrakenCheck(model:ChaseModel,link:SpotLink) {
         }
     }
     if (link.state=="error") Text("Connection error · trading blocked until a successful account sync.")
-    OutlinedTextField(pair,{pair=it.uppercase().take(23);message=""},enabled=!busy,singleLine=true,label={Text("USD pair for fee check")})
+    OutlinedTextField(pair,{pair=it.uppercase().take(23);message="";history=null;showHistory=false},enabled=!busy,singleLine=true,label={Text("USD pair for fee check")})
     TextButton({checkLink(false)},enabled=!busy && pair.matches(Regex("[A-Z0-9]{2,20}USD"))) { Text("Check access and fees") }
     TextButton({checkLink(true)},enabled=!busy) { Text("Check order results") }
     if (recoverable!=null) {
@@ -308,6 +344,15 @@ internal fun KrakenCheck(model:ChaseModel,link:SpotLink) {
                 }
             },enabled=!busy) {Text("Sync holdings")}},
             dismissButton={TextButton({confirming=false}){Text("Cancel")}})
+    }
+    history?.let { report ->
+        if (report.getJSONArray("records").length()>0) {
+            TextButton({showHistory=true}){Text("View broker records")}
+            if (showHistory) AlertDialog(onDismissRequest={showHistory=false},
+                title={Text("Kraken · read only")},
+                text={Column(Modifier.verticalScroll(rememberScrollState())) { SpotOrders(report,draft) }},
+                confirmButton={TextButton({showHistory=false}){Text("Back")}})
+        }
     }
     if (busy) Text("Checking Kraken…")
     if (message.isNotEmpty()) Text(message)

@@ -97,7 +97,7 @@ internal class ChaseApi {
             if (body != null) {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
-                if (path.startsWith("/crypto-brokers/kraken/manual/"))
+                if (path.startsWith("/crypto-brokers/kraken/manual/") || path.startsWith("/crypto-brokers/kraken/managed-orders/"))
                     connection.setFixedLengthStreamingMode(body.toByteArray(Charsets.UTF_8).size)
                 connection.outputStream.bufferedWriter().use { it.write(body) }
             }
@@ -118,7 +118,7 @@ internal class ChaseApi {
                 401 -> throw Unauthorized()
                 403 -> throw AccessDenied()
                 else -> {
-                    if (status == 409 && path.startsWith("$MANAGEMENT/")) {
+                    if (status == 409 && (path.startsWith("$MANAGEMENT/") || path == KRAKEN_REVIEW)) {
                         val reason = runCatching {
                             connection.errorStream?.bufferedReader()?.use { reader ->
                                 val text = CharArray(1024)
@@ -131,6 +131,7 @@ internal class ChaseApi {
                                 if (size in 1 until text.size) JSONObject(String(text,0,size)).optString("detail") else null
                             }
                         }.getOrNull()
+                        if (path == KRAKEN_REVIEW) throw SpotConflict(spotReason(reason))
                         throw BrokerReviewConflict(brokerConflict(reason))
                     }
                     val failure = if (path=="/crypto-brokers/kraken/sync" && status in setOf(502,503)) runCatching {
@@ -561,8 +562,14 @@ internal class ChaseApi {
         require(link in connectionStatus(token,RoomBroker.KRAKEN).krakenLinks.values)
         return spotCapabilities(j,link,pair)
     }
+    suspend fun manageSpotEntry(token: String, change: SpotChange): JSONObject {
+        val operation = if (change.quantity == null) "cancel" else "amend"
+        val body = change.consume(java.time.Instant.now())
+        return JSONObject(request("/crypto-brokers/kraken/managed-orders/$operation",token,"POST",body.toString()))
+    }
+
     suspend fun krakenReview(token:String, body:JSONObject) =
-        JSONObject(request("/crypto-brokers/kraken/manual/minimum",token,"POST",body.toString()))
+        JSONObject(request(KRAKEN_REVIEW,token,"POST",body.toString()))
     suspend fun krakenConfirm(token:String, body:JSONObject) =
         JSONObject(request("/crypto-brokers/kraken/manual/confirm",token,"POST",body.toString()))
     suspend fun krakenResults(token:String, connection:String) =
