@@ -39,12 +39,27 @@ class KrakenSpotTest {
           "bid_depth_sufficient":true,"estimated_unwind_net":"-1.076"}""")
         val ticket=j.getJSONObject("ticket").put("cost_review",costs).put("bid_size","1")
         assertTrue(request.review(j,now).display.contains("-1.076"))
+        for ((key,bad) in listOf("break_even_bid" to "10.01","estimated_unwind_net" to "-0.001")) {
+            val original=costs.getString(key)
+            costs.put(key,bad)
+            assertThrows(IllegalArgumentException::class.java){request.review(j,now)}
+            costs.put(key,original)
+        }
         ticket.put("bid_size","0.5")
         assertThrows(IllegalArgumentException::class.java){request.review(j,now)}
         costs.put("bid_depth_sufficient",false).remove("estimated_unwind_net")
         assertTrue(request.review(j,now).display.contains("Insufficient bid size"))
         costs.put("pair","AIOUSD")
         assertThrows(IllegalArgumentException::class.java){request.review(j,now)}
+    }
+    @Test fun closedLotRequiresBothFeeLegsAndMatchingNet() {
+        val j=JSONObject("""{"spot_evidence":{"training_eligible":false,"execution_authorized":false,
+            "outcomes":[{"provider":"kraken","source":"broker_readback","product":"spot","instrument":"AIOUSD",
+            "quote":"ZUSD","net":"-0.20","observed_at":"2026-12-28T00:00:00Z",
+            "broker_costs":{"gross":"0.8","entry_fee":"0.49","exit_fee":"0.51","total_fees":"1"}}]}}""")
+        assertTrue("fees USD 1" in spotEvidence(j).last())
+        j.getJSONObject("spot_evidence").getJSONArray("outcomes").getJSONObject(0).put("net","1")
+        assertTrue("unavailable" in spotEvidence(j).single())
     }
     @Test fun onceOnly() {
         val review=request.review(preview(),now)
@@ -118,6 +133,7 @@ class KrakenSpotTest {
     }
     @Test fun reconciliationErrorOverridesPreviouslyVerifiedProtectionAndNet() {
         val j=JSONObject("""{"connection":{"connection_id":"c","provider":"kraken","ownership_type":"personal","is_active":true},"sections":{"working":"RETURNED","closed":"RETURNED","fills":"RETURNED"},"records":[],"performance":{"currency":"ZUSD","realized_net":"-12.34","protection":"verified","stopped":true}}""")
+        assertFalse("Stop verified" in spotResults(j,request))
         val performance=j.getJSONObject("performance")
         performance.put("realized_drawdown","14.13")
         assertFalse("drawdown" in spotResults(j,request))

@@ -82,14 +82,21 @@ internal data class SpotRequest(val account: String, val connection: String, val
             val spread=c.numberString("spread",true)
             require(spread.toBigDecimal().compareTo(ask.toBigDecimal()-bid.toBigDecimal())==0)
             val breakEven=c.numberString("break_even_bid",true)
-            require(breakEven.toBigDecimal()>=price.toBigDecimal())
+            val rate=c.numberString("taker_pct").toBigDecimal().movePointLeft(2)
+            val one=java.math.BigDecimal.ONE
+            val basis=price.toBigDecimal()*(one+rate)
+            require(rate<one && breakEven.toBigDecimal()*(one-rate)>=basis)
             val enough=c.get("bid_depth_sufficient") as Boolean
             require(enough==(t.numberString("bid_size").toBigDecimal()>=q.toBigDecimal()))
             val unwind=if (enough) {
                 val net=c.signedAmount("estimated_unwind_net")
-                require(net.signum()<=0)
+                val expected=q.toBigDecimal()*(bid.toBigDecimal()*(one-rate)-basis)
+                require(net.compareTo(expected)==0 && net.signum()<=0)
                 "Estimated net at current bid USD ${net.toPlainString()}"
-            } else "Insufficient bid size for a full exit estimate"
+            } else {
+                require(c.isNull("estimated_unwind_net"))
+                "Insufficient bid size for a full exit estimate"
+            }
             "\nSpread USD $spread · estimated break-even bid USD $breakEven\n$unwind\nAssumes the same taker fee at exit. Prices and fees can change."
         } else ""
         return SpotReview(this,intent,hash,expires,json.get("manual_enabled") as Boolean,display+estimate)
@@ -122,7 +129,9 @@ internal fun spotResults(j: JSONObject, draft: SpotRequest, diagnostic: (String)
     val p=j.optJSONObject("performance")
     if (!j.isNull("reconciliation_error") || p==null) return "$summary\nNo verified session result. Check Kraken before any new order."
     val protection=when(p.opt("protection")) {
-        "verified" -> "Stop verified"
+        "verified" -> if (!p.isNull("managed_pair") && !p.isNull("managed_quantity") &&
+            !p.isNull("verified_trigger") && sections.opt("working")=="RETURNED") "Stop verified"
+            else "Stop coverage unconfirmed. Check Kraken."
         "confirmed_absent" -> "Protection released"
         else -> "No verified active protection"
     }
@@ -138,7 +147,7 @@ internal fun spotResults(j: JSONObject, draft: SpotRequest, diagnostic: (String)
             if (!p.isNull("entry_cost")) {
                 append("\nTotal entry cost including fee · USD ${p.numberString("entry_cost", positive=true)}")
             }
-            if (p.opt("protection") == "verified" && !p.isNull("verified_trigger")) {
+            if (protection=="Stop verified") {
                 append("\nVerified stop trigger · USD ${p.numberString("verified_trigger", positive=true)}")
             }
         }
@@ -286,6 +295,15 @@ private fun historicalEntry(row: JSONObject, pair: String): String {
     return "\n$exit · historical entry review · $direction"
 }
 
+private fun reconciledCosts(row:JSONObject,net:java.math.BigDecimal):String {
+    val costs=row.optJSONObject("broker_costs") ?: return ""
+    val gross=costs.signedAmount("gross")
+    val fees=costs.numberString("total_fees").toBigDecimal()
+    require(fees.compareTo(costs.numberString("entry_fee").toBigDecimal()+
+        costs.numberString("exit_fee").toBigDecimal())==0 && (gross-fees).compareTo(net)==0)
+    return "\nGross USD ${gross.toPlainString()} � fees USD ${fees.toPlainString()}"
+}
+
 internal fun spotEvidence(payload: JSONObject): List<String> {
     val missing=listOf("Kraken · verified outcomes unavailable")
     val j=payload.optJSONObject("spot_evidence") ?: return missing
@@ -301,7 +319,7 @@ internal fun spotEvidence(payload: JSONObject): List<String> {
             val net=row.getString("net").toBigDecimal()
             require(net.scale() in -32..48)
             "$pair · net USD ${net.toPlainString()} · ${Instant.parse(row.getString("observed_at"))}" +
-                historicalEntry(row,pair)
+                historicalEntry(row,pair) + reconciledCosts(row,net)
         }
         val heading=listOf("Kraken · ${lines.size} reconciled spot outcomes · observation only")
         if (lines.isEmpty() || j.opt("single_scope")!=true) return@runCatching heading+lines
