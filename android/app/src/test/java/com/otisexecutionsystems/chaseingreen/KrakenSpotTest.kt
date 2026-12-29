@@ -63,6 +63,40 @@ class KrakenSpotTest {
             assertTrue(spotLinks(org.json.JSONArray().put(bad)).isEmpty())
         }
     }
+    @Test fun reconciliationErrorOverridesPreviouslyVerifiedProtectionAndNet() {
+        val j=JSONObject("""{"connection":{"connection_id":"c","provider":"kraken","ownership_type":"personal","is_active":true},"sections":{"working":"RETURNED","closed":"RETURNED","fills":"RETURNED"},"records":[],"performance":{"currency":"ZUSD","realized_net":"-12.34","protection":"verified","stopped":true}}""")
+        val performance=j.getJSONObject("performance")
+        assertTrue("Managed position" !in spotResults(j,request))
+        performance.put("managed_pair","XXBTZUSD").put("managed_quantity","0.010").put("last_closed_net","2.05")
+        val result=spotResults(j,request)
+        assertTrue("XXBTZUSD · quantity 0.010" in result && "Last closed net USD 2.05" in result)
+        assertTrue("Stop verified" in result && "USD -12.34" in result && "entry stopped" in result)
+        j.put("reconciliation_error","unresolved")
+        val uncertain=spotResults(j,request)
+        assertTrue("XXBTZUSD" !in uncertain && "2.05" !in uncertain)
+        assertTrue("No verified session" in uncertain && "Stop verified" !in uncertain && "-12.34" !in uncertain)
+    }
+    @Test fun nullableClosedAndManagedFieldsAreIndependent() {
+        val j=JSONObject("""{"connection":{"connection_id":"c","provider":"kraken","ownership_type":"personal","is_active":true},"sections":{},"records":[],"performance":{"currency":"USD","realized_net":"0","managed_pair":null,"managed_quantity":null,"last_closed_net":"-0.25"}}""")
+        val closed=spotResults(j,request)
+        assertTrue("Managed position" !in closed && "Last closed net USD -0.25" in closed)
+        val p=j.getJSONObject("performance").put("last_closed_net",JSONObject.NULL).put("managed_pair","ETHUSD")
+        assertThrows(Exception::class.java){spotResults(j,request)}
+        p.put("managed_quantity","0")
+        assertThrows(IllegalArgumentException::class.java){spotResults(j,request)}
+        p.put("managed_quantity","1")
+        val open=spotResults(j,request)
+        assertTrue("ETHUSD" in open && "Last closed" !in open)
+    }
+    @Test fun mixedOutcomeSourcesNeverProduceAReconciledTotal() {
+        val row=JSONObject("""{"provider":"kraken","product":"spot","source":"broker_readback","instrument":"XXBTZUSD","quote":"ZUSD","net":"1.23","observed_at":"$now"}""")
+        val rows=org.json.JSONArray().put(row).put(JSONObject(row.toString()).put("source","simulation"))
+        val evidence=JSONObject().put("training_eligible",false).put("execution_authorized",false).put("outcomes",rows)
+        val payload=JSONObject().put("spot_evidence",evidence)
+        assertTrue(spotEvidence(payload).single().contains("unavailable"))
+        evidence.put("outcomes",org.json.JSONArray().put(row)).put("execution_authorized",true)
+        assertTrue(spotEvidence(payload).single().contains("unavailable"))
+    }
     @Test fun resultChecksConnectionAndSeparatesHistory() {
         val j=JSONObject("""{"connection":{"connection_id":"c","provider":"kraken","ownership_type":"personal","is_active":true},"sections":{"working":"RETURNED","closed":"FIRST_PAGE","fills":"BROKER_DENIED"},"records":[]}""")
         assertThrows(IllegalArgumentException::class.java){spotResults(j,request.copy(connection="other"))}

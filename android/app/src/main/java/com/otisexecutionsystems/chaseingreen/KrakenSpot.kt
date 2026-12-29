@@ -100,10 +100,23 @@ internal fun spotResults(j: JSONObject, draft: SpotRequest, diagnostic: (String)
         else -> "No verified active protection"
     }
     require(p.opt("currency") in listOf("USD","ZUSD"))
-    val net=p.getString("realized_net").toBigDecimal()
-    require(net.scale() in -32..48)
-    return "$summary\n$protection · session realized USD ${net.toPlainString()}" +
-        if (p.opt("stopped")!=false) " · entry stopped" else ""
+    fun signedAmount(key: String): String {
+        val value=p.get(key) as String
+        require(value.length in 1..64)
+        return value.toBigDecimal().also { require(it.scale() in -32..48) }.toPlainString()
+    }
+    return buildString {
+        append(summary)
+        if (!p.isNull("managed_pair") || !p.isNull("managed_quantity")) {
+            val pair=p.get("managed_pair") as String
+            require(pair.matches(Regex("[A-Z0-9.]{1,37}USD")))
+            val quantity=p.numberString("managed_quantity",positive=true)
+            append("\nManaged position · $pair · quantity $quantity")
+        }
+        append("\n$protection · session realized USD ${signedAmount("realized_net")}")
+        if (p.opt("stopped")!=false) append(" · entry stopped")
+        if (!p.isNull("last_closed_net")) append("\nLast closed net USD ${signedAmount("last_closed_net")}")
+    }
 }
 
 @Composable
