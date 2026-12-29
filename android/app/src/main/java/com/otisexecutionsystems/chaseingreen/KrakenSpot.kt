@@ -250,7 +250,23 @@ internal fun spotEvidence(payload: JSONObject): List<String> {
             require(net.scale() in -32..48)
             "$pair · net USD ${net.toPlainString()} · ${Instant.parse(row.getString("observed_at"))}"
         }
-        listOf("Kraken · ${lines.size} reconciled spot outcomes · observation only")+lines
+        val heading=listOf("Kraken · ${lines.size} reconciled spot outcomes · observation only")
+        if (lines.isEmpty() || j.opt("single_scope")!=true) return@runCatching heading+lines
+        var cumulative=java.math.BigDecimal.ZERO
+        var peak=cumulative
+        var drawdown=cumulative
+        var previous: Instant?=null
+        val quote=rows.getJSONObject(0).getString("quote")
+        for (i in rows.length()-1 downTo 0) {
+            val row=rows.getJSONObject(i)
+            val at=Instant.parse(row.getString("observed_at"))
+            require(row.getString("quote")==quote && previous?.isAfter(at)!=true)
+            previous=at
+            cumulative+=row.getString("net").toBigDecimal()
+            peak=peak.max(cumulative)
+            drawdown=drawdown.max(peak-cumulative)
+        }
+        heading+"Shown closes · net USD ${cumulative.toPlainString()} · realized drawdown USD ${drawdown.toPlainString()}"+lines
     }.getOrDefault(missing)
 }
 

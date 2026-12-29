@@ -50,6 +50,9 @@ class KrakenSpotTest {
     @Test fun verifiedOutcomesOnly() {
         val j=JSONObject("""{"spot_evidence":{"execution_authorized":false,"training_eligible":false,"outcomes":[{"provider":"kraken","product":"spot","source":"broker_readback","instrument":"XXBTZUSD","quote":"ZUSD","net":"-1.2","observed_at":"$now"}]}}""")
         assertTrue(spotEvidence(j).last().contains("-1.2"))
+        assertFalse(spotEvidence(j).any { "drawdown" in it })
+        j.getJSONObject("spot_evidence").put("single_scope",true)
+        assertTrue(spotEvidence(j).any { "net USD -1.2 · realized drawdown USD 1.2" in it })
         j.getJSONObject("spot_evidence").put("training_eligible",true)
         assertTrue(spotEvidence(j).single().contains("unavailable"))
     }

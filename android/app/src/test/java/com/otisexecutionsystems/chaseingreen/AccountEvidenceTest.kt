@@ -56,6 +56,14 @@ class AccountEvidenceTest {
         assertTrue(lines().first().contains("database access"))
         assertTrue(lines().last().contains("3 observations"))
         val evidence = payload.getJSONObject("market_evidence")
+        val paths = JSONObject("""{"samples":3,"bullish":1,"bearish":1,"noise":1,"continuation":1,"reversal":0,
+            "failed_breakout":0,"exhaustion_candidate":1,"accelerating":1,"book_samples":2,"buying_pressure":1,"selling_pressure":0}""")
+        evidence.getJSONArray("groups").getJSONObject(0).put("paths",paths)
+        assertTrue(lines().any { "1 bullish · 1 bearish" in it })
+        assertTrue(lines().last().contains("1 bid"))
+        paths.put("selling_pressure",2)
+        assertTrue(runCatching { lines() }.isFailure)
+        paths.put("selling_pressure",0)
         for (key in listOf("identity_match","observation_match","training_eligible","execution_authorized")) {
             evidence.put(key,!evidence.getBoolean(key))
             assertTrue(runCatching { lines() }.isFailure)

@@ -307,6 +307,25 @@ internal fun marketInputs(payload: JSONObject): List<String> {
             "\n$total observations · $eligible account eligible · $receipt receipt only" +
             "\n$unknown unverified · catalog only · $buy buy · $owned sell owned" +
             "\n$up up · $neutral neutral · $down down"
+        row.optJSONObject("paths")?.let { path ->
+            fun observed(field: String) = (path.get(field) as Int).also { require(it in 0..total) }
+            val samples = observed("samples")
+            val bullish = observed("bullish")
+            val bearish = observed("bearish")
+            val noise = observed("noise")
+            val books = observed("book_samples")
+            val buying = observed("buying_pressure")
+            val selling = observed("selling_pressure")
+            require(bullish + bearish + noise == samples && buying + selling <= books && books <= samples)
+            lines += "Recent price paths · $bullish bullish · $bearish bearish · $noise neutral or noisy"
+            lines += listOf("continuation","reversal","exhaustion_candidate","failed_breakout","accelerating")
+                .joinToString(" · ") { field ->
+                    val n = observed(field)
+                    require(n <= samples)
+                    "$n ${field.replace('_',' ')}"
+                }
+            if (books > 0) lines += "Accelerating book pressure · $buying bid · $selling ask · $books sampled"
+        }
     }
     return lines
 }
