@@ -1,0 +1,314 @@
+package com.otisexecutionsystems.chaseingreen
+
+import androidx.compose.runtime.*
+import androidx.compose.material3.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.*
+import org.json.JSONObject
+
+private fun decimal(value: String) = value.also {
+    require(it.matches(Regex("[0-9]{1,32}(\\.[0-9]{1,18})?")) && it.toBigDecimal().signum() > 0)
+}
+private fun JSONObject.numberString(name: String, positive: Boolean = false): String {
+    val s = get(name) as String
+    require(s.length <= 64)
+    val n = s.toBigDecimal()
+    require(n.scale() in -32..48 && n.signum() >= if (positive) 1 else 0)
+    return n.toPlainString()
+}
+internal data class SpotRequest(val account: String, val connection: String, val scope: String,
+    val pair: String, val buy: Boolean, val qty: String, val limit: String, val stop: String) {
+    fun body() = JSONObject().apply {
+        require(pair.matches(Regex("[A-Z0-9.]{1,37}USD")) && scope in setOf("business","personal"))
+        put("connection_id",connection)
+        put("provider_pair",pair)
+        put("side",if (buy) "buy" else "sell")
+        if (qty.isNotEmpty()) put("quantity",decimal(qty))
+        if (limit.isNotEmpty()) put("limit_price",decimal(limit))
+        if (buy) put("stop",decimal(stop)) else require(stop.isEmpty())
+    }
+    fun review(json: JSONObject, now: Instant): SpotReview {
+        body()
+        val t = json.getJSONObject("ticket")
+        require(t.get("connection")==connection && t.get("account")==account && t.get("scope")==scope)
+        require(pair==t.opt("pair") || pair==t.opt("alternate"))
+        require(t.opt("quote") in listOf("USD","ZUSD") && t.opt("side")==if (buy) "buy" else "sell")
+        val price=t.numberString("price",true)
+        val q=t.numberString("quantity",true)
+        val cash=t.numberString("available",true)
+        val bid=t.numberString("bid",true)
+        val ask=t.numberString("ask",true)
+        require(bid.toBigDecimal()<ask.toBigDecimal())
+        if (limit.isEmpty()) require(price.toBigDecimal().compareTo((if (buy) ask else bid).toBigDecimal())==0)
+        require(qty.isEmpty() || q.toBigDecimal().compareTo(qty.toBigDecimal())==0)
+        require(limit.isEmpty() || price.toBigDecimal().compareTo(limit.toBigDecimal())==0)
+        val cost = if (buy) {
+            require(t.numberString("stop",true).toBigDecimal().compareTo(stop.toBigDecimal())==0)
+            require(stop.toBigDecimal()<bid.toBigDecimal() && price.toBigDecimal()>=ask.toBigDecimal())
+            val required=t.numberString("required",true)
+            require(required.toBigDecimal()<=cash.toBigDecimal())
+            "Required USD $required · stop $stop\nEstimated exit fee USD ${t.numberString("exit_fee")} · planned loss USD ${t.numberString("planned_loss")}. A stop can slip."
+        } else {
+            require(t.isNull("stop") && q.toBigDecimal()<=cash.toBigDecimal() && price.toBigDecimal()<=bid.toBigDecimal())
+            "Exit entire released lot"
+        }
+        val expires=Instant.parse(json.getString("expires"))
+        require(now<expires && expires<=now.plusSeconds(46))
+        val intent=UUID.fromString(json.getString("intent"))
+        val hash=json.getString("digest")
+        require(hash.matches(Regex("[a-f0-9]{64}")))
+        val display="${if(buy) "Buy" else "Sell owned"} $q · $pair · limit USD $price · fill or kill\nBid $bid · ask $ask · available $cash ${if(buy) "USD" else "base units"}\nFee ${t.numberString("pct")}% · estimated USD ${t.numberString("fee")}\n$cost"
+        return SpotReview(this,intent,hash,expires,json.get("manual_enabled") as Boolean,display)
+    }
+}
+internal class SpotReview(val draft: SpotRequest, private val intent: UUID, private val hash: String,
+    val expires: Instant, val enabled: Boolean, val display: String) {
+    private val used=AtomicBoolean()
+    fun consume(current: SpotRequest, now: Instant): JSONObject {
+        check(enabled && current==draft && now<expires && used.compareAndSet(false,true))
+        return JSONObject().put("connection_id",draft.connection).put("intent",intent.toString())
+            .put("digest",hash).put("approval",UUID.randomUUID().toString()).put("confirm_live_execution",true)
+    }
+}
+internal fun spotAcknowledgement(j: JSONObject): String {
+    require(j.opt("state")=="broker_acknowledged" && j.opt("automatic_retry")==false &&
+        (j.opt("broker_order_id") as? String)?.matches(Regex("[A-Z0-9-]{1,80}"))==true)
+    return "Kraken acknowledged ${j.getString("broker_order_id")}. Fill and protection unverified. Check order results."
+}
+internal fun spotResults(j: JSONObject, draft: SpotRequest, diagnostic: (String)->Unit = {}): String {
+    val c=j.getJSONObject("connection")
+    require(c.opt("is_active")==true && c.opt("connection_id")==draft.connection && c.opt("ownership_type")==draft.scope && c.opt("provider")=="kraken")
+    val sections=j.getJSONObject("sections")
+    val rows=j.getJSONArray("records")
+    val summary=listOf("working","closed","fills").joinToString(" · ") { key ->
+        val count=(0 until rows.length()).count { rows.getJSONObject(it).opt("section")==key }
+        when(sections.opt(key)) { "RETURNED" -> "$count $key"; "FIRST_PAGE" -> "$count $key (partial)"; else -> "$key unavailable" }
+    }
+    diagnostic("spotRead=$summary reconciliationError=${!j.isNull("reconciliation_error")} session=${!j.isNull("performance")}")
+    val p=j.optJSONObject("performance")
+    if (!j.isNull("reconciliation_error") || p==null) return "$summary\nNo verified session result. Check Kraken before any new order."
+    val protection=when(p.opt("protection")) {
+        "verified" -> "Stop verified"
+        "confirmed_absent" -> "Protection released"
+        else -> "No verified active protection"
+    }
+    require(p.opt("currency") in listOf("USD","ZUSD"))
+    val net=p.getString("realized_net").toBigDecimal()
+    require(net.scale() in -32..48)
+    return "$summary\n$protection · session realized USD ${net.toPlainString()}" +
+        if (p.opt("stopped")!=false) " · entry stopped" else ""
+}
+
+@Composable
+internal fun KrakenSpot(model: ChaseModel, account: BrokerAccount, initial: String, fixed: Boolean, close: ()->Unit) {
+    var pair by remember { mutableStateOf(initial.takeIf { fixed }.orEmpty()) }
+    var buy by remember { mutableStateOf(true) }
+    var quantity by remember { mutableStateOf("") }
+    var price by remember { mutableStateOf("") }
+    var stop by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    var review by remember { mutableStateOf<SpotReview?>(null) }
+    var confirm by remember { mutableStateOf(false) }
+    var now by remember { mutableStateOf(Instant.now()) }
+    val scope=rememberCoroutineScope()
+    val draft=SpotRequest(account.id,requireNotNull(account.connectionId),requireNotNull(account.accountType),pair,buy,quantity,price,stop)
+    fun reset() { review=null; confirm=false; message="" }
+    LaunchedEffect(review) {
+        while (review!=null) {
+            now=Instant.now()
+            if (review?.expires?.let { now>=it }==true) { reset(); message="Review expired. Request a new quote." }
+            delay(250)
+        }
+    }
+    fun send(read: Boolean=false, approved: SpotReview?=null) {
+        if (busy) return
+        busy=true
+        reset()
+        if (approved!=null) message="Check Kraken before any further action. Do not resend."
+        scope.launch {
+            try {
+                val result=model.adminEvidence { api,token ->
+                    check(account.krakenEligible(model.customer?.userId) && model.selectedBroker==account.key() &&
+                        model.brokers.orEmpty().singleOrNull { it.key()==account.key() }==account)
+                    ensureActive()
+                    when {
+                        read -> api.krakenResults(token,draft.connection)
+                        approved!=null -> api.krakenConfirm(token,approved.consume(draft,Instant.now()))
+                        else -> api.krakenReview(token,draft.body())
+                    }
+                }
+                when {
+                    read -> message=spotResults(result,draft)
+                    approved!=null -> message=spotAcknowledgement(result)
+                    else -> review=draft.review(result,Instant.now())
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                message=when {
+                    approved!=null -> "Order status uncertain. Do not resend. Check order results and Kraken."
+                    e is AccessDenied -> "Verify account access and Kraken key permissions."
+                    read -> "Results unavailable. Check Kraken directly before trading."
+                    else -> "Review unavailable. Check the USD pair, limit, quantity, balance, permissions and protection."
+                }
+            } finally { busy=false }
+        }
+    }
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()), verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick=close, enabled=!busy) { Text("Back to journal") }
+        Text("Kraken spot · ${roomAccountLabel(account)} · ${draft.scope}")
+        Text("USD limit orders only. No short selling or margin.")
+        Row {
+            FilterChip(buy,{ reset();buy=true },{ Text("Buy") },enabled=!busy)
+            FilterChip(!buy,{ reset();buy=false;stop="" },{ Text("Exit owned lot") },enabled=!busy)
+        }
+        OutlinedTextField(pair,{reset();pair=it.uppercase().take(40)},enabled=!busy,readOnly=fixed,label={Text("Exact Kraken pair · e.g. XBTUSD")})
+        OutlinedTextField(quantity,{reset();quantity=it.take(33)},enabled=!busy,label={Text(if(buy) "Quantity · blank for minimum" else "Quantity · blank for full managed lot")})
+        OutlinedTextField(price,{reset();price=it.take(33)},enabled=!busy,label={Text("USD limit · blank for current quote")})
+        if (buy) OutlinedTextField(stop,{reset();stop=it.take(33)},enabled=!busy,label={Text("Protective stop USD")})
+        else Text("Only an unreserved managed lot with verified release of protection may be sold.")
+        Button({send()},enabled=!busy && runCatching { draft.body() }.isSuccess) { Text("Validate and review") }
+        review?.let { r ->
+            Text(r.display)
+            Text("Review expires in ${java.time.Duration.between(now,r.expires).seconds.coerceAtLeast(0)} s")
+            if (!r.enabled) Text("Manual trading disabled. No order sent.")
+            else Button({confirm=true},enabled=!busy && now<r.expires) { Text("Review live order") }
+            if (confirm) AlertDialog(onDismissRequest={confirm=false},title={Text("Send one live order?")},
+                text={Text("${roomAccountLabel(account)} · ${draft.scope}\n${r.display}")},
+                confirmButton={TextButton({send(approved=r)},enabled=now<r.expires && !busy){ Text("Send live order") }},
+                dismissButton={TextButton({confirm=false}){Text("Cancel")}})
+        }
+        OutlinedButton({send(read=true)},enabled=!busy) { Text("Check order results") }
+        if (busy) Text("Checking Kraken…")
+        if (message.isNotEmpty()) Text(message)
+    }
+}
+
+internal fun spotEvidence(payload: JSONObject): List<String> {
+    val missing=listOf("Kraken · verified outcomes unavailable")
+    val j=payload.optJSONObject("spot_evidence") ?: return missing
+    if (j.opt("training_eligible")!=false || j.opt("execution_authorized")!=false) return missing
+    val rows=j.optJSONArray("outcomes") ?: return missing
+    if (rows.length()>50) return missing
+    return runCatching {
+        val lines=(0 until rows.length()).map {
+            val row=rows.getJSONObject(it)
+            require(row.opt("provider")=="kraken" && row.opt("source")=="broker_readback" && row.opt("product")=="spot")
+            val pair=row.getString("instrument")
+            require(pair.matches(Regex("[A-Z0-9.]{1,37}USD")) && row.opt("quote") in listOf("USD","ZUSD"))
+            val net=row.getString("net").toBigDecimal()
+            require(net.scale() in -32..48)
+            "$pair · net USD ${net.toPlainString()} · ${Instant.parse(row.getString("observed_at"))}"
+        }
+        listOf("Kraken · ${lines.size} reconciled spot outcomes · observation only")+lines
+    }.getOrDefault(missing)
+}
+
+internal data class SpotLink(val id:String,val kind:String,val state:String)
+internal fun spotLinks(items:org.json.JSONArray):Map<Int,SpotLink> {
+    val rows=(0 until items.length()).map { items.getJSONObject(it) }
+    val counts=rows.groupingBy { it.optString("connection_id").lowercase() }.eachCount()
+    return buildMap {
+        rows.forEachIndexed { index,c ->
+            val id=c.optString("connection_id")
+            val kind=c.optString("ownership_type")
+            val state=c.optString("status")
+            if (validId(id) && counts[id.lowercase()]==1 && kind in setOf("personal","business") &&
+                c.opt("provider")=="kraken" && c.opt("binding_verified")==true && c.opt("is_active")==true &&
+                state in setOf("connected","synced","error")) put(index,SpotLink(id,kind,state))
+        }
+    }
+}
+internal fun spotCapabilities(j:JSONObject,link:SpotLink,pair:String):String {
+    val c=j.getJSONObject("connection")
+    require(c.opt("connection_id")==link.id && c.opt("ownership_type")==link.kind &&
+        c.opt("is_active")==true && c.opt("provider")=="kraken" && c.opt("status")==link.state)
+    if (j.opt("success")!=true) return "Broker verification failed. Check the saved key and Kraken service status."
+    val caps=j.getJSONObject("capabilities")
+    require(caps.opt("provider")=="kraken" && caps.opt("product_scope")=="spot" && caps.opt("authority_verified")==true)
+    val missing=mapOf("balances_readable" to "funds","open_orders_readable" to "open orders",
+        "closed_history_readable" to "history","trading_modification_permitted" to "modify","close_permitted" to "close")
+        .filterKeys { caps.opt(it)!=true }.values
+    val balance=j.optJSONObject("live_balance")
+    val rows=balance?.optJSONArray("assets")
+    val usd=if(j.opt("balance_status")=="OBSERVED" && rows!=null)
+        (0 until rows.length()).map { rows.getJSONObject(it) }.singleOrNull { it.opt("asset") in listOf("USD","ZUSD") }
+            ?.numberString("available") else null
+    val fees=j.optJSONObject("pair_fees")
+    val rate=if (j.opt("fee_status")=="OBSERVED" && fees?.opt("pair")==pair)
+        fees.numberString("taker_pct")+"%" else null
+    val dispatch=caps.opt("execution_feature_enabled")
+    if (BuildConfig.DISCOVER_ACCEPTANCE) android.util.Log.i("CigDiscoverQA",
+        "spotAccess missing=${missing.joinToString(",")} balanceObserved=${balance!=null} usdObserved=${usd!=null} feeObserved=${rate!=null} dispatch=${dispatch==true}")
+    return listOf(if(missing.isEmpty()) "Five key permissions present" else "Unverified permissions · ${missing.joinToString()}",
+        "Observed USD ${usd?:"unavailable"} · $pair taker fee ${rate?:"unavailable"}",
+        if(dispatch==false) "Server dispatch disabled" else "Review required",
+        "Snapshot only · no trading authority").joinToString("\n")
+}
+@Composable
+internal fun KrakenCheck(model:ChaseModel,link:SpotLink) {
+    var pair by remember { mutableStateOf("XXBTZUSD") }
+    var message by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    val scope=rememberCoroutineScope()
+    var confirming by remember { mutableStateOf(false) }
+    val owner=model.customer?.userId
+    val recoverable=model.brokers.orEmpty().singleOrNull { it.connectionId==link.id && it.broker=="kraken" }
+        ?.takeIf { it.recoverableKraken(owner,link) }
+    fun checkLink(results:Boolean) {
+        if (busy) return
+        busy=true
+        message=""
+        scope.launch {
+            try {
+                message=model.adminEvidence { api,token ->
+                    if (results) {
+                        val draft=SpotRequest("",link.id,link.kind,"",true,"","","")
+                        spotResults(api.krakenResults(token,link.id),draft) {
+                            if (BuildConfig.DISCOVER_ACCEPTANCE) android.util.Log.i("CigDiscoverQA",it)
+                        }
+                    } else api.checkSpotLink(token,link,pair)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e:Exception) {
+                message=when(e) {
+                    is AccessDenied -> "Account access denied."
+                    is ApiStatus -> "Kraken check unavailable (HTTP ${e.code}). Check the binding."
+                    else -> "Unable to verify this connection. Refresh saved status."
+                }
+            } finally {busy=false}
+        }
+    }
+    if (link.state=="error") Text("Connection error · trading blocked until a successful account sync.")
+    OutlinedTextField(pair,{pair=it.uppercase().take(23);message=""},enabled=!busy,singleLine=true,label={Text("USD pair for fee check")})
+    TextButton({checkLink(false)},enabled=!busy && pair.matches(Regex("[A-Z0-9]{2,20}USD"))) { Text("Check access and fees") }
+    TextButton({checkLink(true)},enabled=!busy) { Text("Check order results") }
+    if (recoverable!=null) {
+        TextButton({confirming=true},enabled=!busy && !model.busy) { Text("Sync this Kraken account") }
+        if (confirming) AlertDialog(onDismissRequest={confirming=false},title={Text("Refresh saved holdings?")},
+            text={Text("${roomAccountLabel(recoverable)} · ${link.kind}. This updates the journal from Kraken. Positions missing from the new snapshot may be marked closed. No broker order is sent.")},
+            confirmButton={TextButton({
+                confirming=false
+                busy=true
+                scope.launch {
+                    try {
+                        message=model.recoverSpot(recoverable,link)
+                    } catch (e:CancellationException) { throw e }
+                    catch (e:Exception) {
+                        message=if(e is ApiStatus) "Sync unconfirmed · HTTP ${e.code} · ${e.failure}. Refresh saved status."
+                            else "Sync unconfirmed. Check saved status and the account list."
+                    } finally { busy=false }
+                }
+            },enabled=!busy) {Text("Sync holdings")}},
+            dismissButton={TextButton({confirming=false}){Text("Cancel")}})
+    }
+    if (busy) Text("Checking Kraken…")
+    if (message.isNotEmpty()) Text(message)
+}

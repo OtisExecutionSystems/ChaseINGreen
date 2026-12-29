@@ -97,6 +97,8 @@ internal class ChaseApi {
             if (body != null) {
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
+                if (path.startsWith("/crypto-brokers/kraken/manual/"))
+                    connection.setFixedLengthStreamingMode(body.toByteArray(Charsets.UTF_8).size)
                 connection.outputStream.bufferedWriter().use { it.write(body) }
             }
             status = connection.responseCode
@@ -131,7 +133,11 @@ internal class ChaseApi {
                         }.getOrNull()
                         throw BrokerReviewConflict(brokerConflict(reason))
                     }
-                    val failure = if (status == 503 &&
+                    val failure = if (path=="/crypto-brokers/kraken/sync" && status in setOf(502,503)) runCatching {
+                        val detail=JSONObject(connection.errorStream.bufferedReader().use { it.readText() }).getJSONObject("detail")
+                        val stage=detail.optString("stage").takeIf { it in listOf("PERMISSIONS","NORMALIZATION","SYSTEM_STATUS","BALANCE_EX","MARKS","SNAPSHOT","COMMIT","RESPONSE") } ?: "unknown"
+                        if (detail.opt("sqlstate")=="42501") "$stage database permission denied" else stage
+                    }.getOrNull() else if (status == 503 &&
                         path.startsWith("$DISCOVER_MARKET/movements?")) runCatching {
                         connection.errorStream?.use { stream ->
                             val bytes = ByteArray(512)
@@ -271,7 +277,8 @@ internal class ChaseApi {
                 RoomBroker.ROBINHOOD -> safeAccountLabel(item.getString("name")) + " · " + item.getString("status")
             }
         }
-        return BrokerInventory(records, binding, retries, true)
+        val links=if (room==RoomBroker.KRAKEN) spotLinks(items) else emptyMap()
+        return BrokerInventory(records, binding, retries, true, links)
     }
 
     suspend fun connectBroker(token: String, room: RoomBroker, body: JSONObject, allowed: () -> Boolean): String {
@@ -319,9 +326,13 @@ internal class ChaseApi {
         }
     }
 
-    suspend fun syncKraken(token: String, row: BrokerAccount, subject: String): KrakenReceipt {
+    suspend fun syncKraken(token: String, row: BrokerAccount, subject: String, recovery:SpotLink?=null): KrakenReceipt {
         val claims = JSONObject(String(Base64.decode(token.split(".")[1], Base64.URL_SAFE or Base64.NO_WRAP)))
-        require(tokenAudienceMatches(token) && claims.getString("sub") == subject && row.krakenEligible(subject))
+        require(tokenAudienceMatches(token) && claims.getString("sub") == subject)
+        if (recovery==null) require(row.krakenEligible(subject)) else {
+            require(row.recoverableKraken(subject,recovery))
+            require(recovery in connectionStatus(token,RoomBroker.KRAKEN).krakenLinks.values)
+        }
         val payload = JSONObject().put("connection_id", row.connectionId)
         val result = JSONObject(request("/crypto-brokers/kraken/sync", token, "POST", payload.toString()))
         val binding = result.getJSONObject("connection")
@@ -542,9 +553,34 @@ internal class ChaseApi {
         return check.receipt(result,payload,requireNotNull(row.number))
     }
 
+    suspend fun checkSpotLink(token:String,link:SpotLink,pair:String): String {
+        require(pair.matches(Regex("[A-Z0-9]{2,20}USD")))
+        require(link in connectionStatus(token,RoomBroker.KRAKEN).krakenLinks.values)
+        val path="/crypto-brokers/kraken/connections/${java.util.UUID.fromString(link.id)}/execution-capabilities?pair=$pair"
+        val j=JSONObject(request(path,token,"POST","{}"))
+        require(link in connectionStatus(token,RoomBroker.KRAKEN).krakenLinks.values)
+        return spotCapabilities(j,link,pair)
+    }
+    suspend fun krakenReview(token:String, body:JSONObject) =
+        JSONObject(request("/crypto-brokers/kraken/manual/minimum",token,"POST",body.toString()))
+    suspend fun krakenConfirm(token:String, body:JSONObject) =
+        JSONObject(request("/crypto-brokers/kraken/manual/confirm",token,"POST",body.toString()))
+    suspend fun krakenResults(token:String, connection:String) =
+        JSONObject(request("/crypto-brokers/kraken/connections/${java.util.UUID.fromString(connection)}/order-results",token,"POST","{}"))
+
     suspend fun labMarketInputs(token: String): List<String> {
         val raw = get("/admin/auto-trader/trading-lab",token)
-        return withContext(Dispatchers.Default) { marketInputs(JSONObject(raw)) }
+        return withContext(Dispatchers.Default) { val payload=JSONObject(raw)
+            val spot=spotEvidence(payload)
+            if (BuildConfig.DISCOVER_ACCEPTANCE) {
+                val journal=payload.optJSONObject("spot_journal")
+                val missing=journal?.optJSONObject("missing")
+                val names=missing?.optJSONArray("broker_execution_intents.UPDATE")
+                val protected=setOf("owner_approval_id","owner_approval_expires_at","owner_approved_at","submission_lease_token","submission_lease_expires_at")
+                val expected=missing?.length()==1 && names!=null && names.length()==5 && (0 until 5).map { names.optString(it) }.toSet()==protected
+                android.util.Log.i("CigDiscoverQA","journalProtectedOnly=$expected spotCount=${payload.optJSONObject("spot_evidence")?.optJSONArray("outcomes")?.length()} groups=${payload.optJSONObject("market_evidence")?.optJSONArray("groups")?.length()} ledgerBlocked=${!payload.isNull("ledger_unavailable")}")
+            }
+            marketInputs(payload)+spot }
     }
 
     suspend fun intelligence(token: String, lab: Boolean): List<String> {

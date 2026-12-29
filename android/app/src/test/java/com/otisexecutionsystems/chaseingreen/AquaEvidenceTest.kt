@@ -86,6 +86,13 @@ class AquaEvidenceTest {
         assertFalse(personal.copy(accountType = null).krakenEligible("user"))
         assertFalse(personal.copy(participation = "ignored").krakenEligible("user"))
         assertFalse(personal.krakenEligible("other"))
+        val failed=personal.copy(status="error",accountStatus="active")
+        val link=SpotLink(requireNotNull(personal.connectionId),"personal","error")
+        assertFalse(failed.krakenEligible("user"))
+        assertTrue(failed.recoverableKraken("user",link))
+        assertFalse(failed.recoverableKraken("other",link))
+        assertFalse(failed.copy(participation="ignored").recoverableKraken("user",link))
+        assertFalse(failed.recoverableKraken("user",link.copy(kind="business")))
     }
 
     @Test fun krakenTimestampUsesUtcOnTheLegacyFieldOnly() {

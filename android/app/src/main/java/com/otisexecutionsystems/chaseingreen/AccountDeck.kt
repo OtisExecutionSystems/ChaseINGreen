@@ -24,9 +24,10 @@ internal data class AccountKey(val id: String, val broker: String, val connectio
 internal fun BrokerAccount.key() = AccountKey(id, broker, connectionId, canonicalId, accountId, number)
 
 private val excluded = Regex("(^|[^a-z])(inactive|failed|failure|disconnected|historical|archived|deleted|revoked|closed|expired|disabled|ignored|suspended|blocked|terminated|breached|unlinked|deactivated|offline|error|unavailable)([^a-z]|$)")
-internal fun BrokerAccount.inWorkspace(): Boolean = id.isNotBlank() && isActive &&
+internal fun BrokerAccount.inWorkspace(): Boolean = workspaceChecks(status)
+private fun BrokerAccount.workspaceChecks(connectionState:String?): Boolean = id.isNotBlank() && isActive &&
     participation?.lowercase() != "ignored" && workspace?.uppercase() !in setOf("UNRESOLVED", "UNAVAILABLE") &&
-    listOfNotNull(accountStatus, status, dataState).none {
+    listOfNotNull(accountStatus, connectionState, dataState).none {
         excluded.containsMatchIn(it.lowercase()) || it.lowercase().replace('_', ' ') == "not connected"
     }
 
@@ -38,8 +39,15 @@ internal fun BrokerAccount.matchesReceipt(original: BrokerAccount, observed: jav
         instantOf(snapshotAt) == observed && freshBrokerSnapshot(snapshotAt, maxAgeSeconds, snapshotFresh, stale, now)
 
 internal data class KrakenReceipt(val captured: java.time.Instant, val historyComplete: Boolean, val valued: Boolean)
-internal fun BrokerAccount.krakenEligible(subject: String?) =
-    !subject.isNullOrBlank() && owner == subject && broker == "kraken" && inWorkspace() &&
+internal fun BrokerAccount.krakenEligible(subject: String?) = inWorkspace() && krakenBinding(subject)
+
+// Sync alone may recover a saved connection error. Never use this gate to select or trade.
+internal fun BrokerAccount.recoverableKraken(subject:String?,link:SpotLink) =
+    link.state=="error" && status=="error" && connectionId==link.id && accountType==link.kind &&
+    accountStatus=="active" && workspaceChecks(null) && krakenBinding(subject)
+
+private fun BrokerAccount.krakenBinding(subject:String?) =
+    !subject.isNullOrBlank() && owner == subject && broker == "kraken" &&
         connectionMode == "api" && sourceMode != "manual" && validId(connectionId) &&
         accountId == connectionId && validId(id) && canonicalId == id &&
         accountType in setOf("personal", "business")

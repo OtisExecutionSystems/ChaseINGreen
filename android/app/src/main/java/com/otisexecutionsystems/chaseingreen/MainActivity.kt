@@ -728,6 +728,22 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         private set
     private val catalogRetry = mutableMapOf<AccountKey, Long>()
 
+    suspend fun recoverSpot(row:BrokerAccount, link:SpotLink):String = adminEvidence { api,token ->
+        val subject=requireNotNull(customer?.userId)
+        check(!busy && reading==null && row.recoverableKraken(subject,link))
+        check(brokers.orEmpty().singleOrNull { it.connectionId==link.id && it.broker=="kraken" }==row)
+        val receipt=api.syncKraken(token,row,subject,link)
+        check(customer?.userId==subject)
+        accountsAt=0
+        openTrades=null
+        tradingCalendar=null
+        calendarDay=null
+        loadAccounts(token)
+        val refreshed=resolveSelection(brokers.orEmpty(),row.key())
+        check(refreshed?.krakenEligible(subject)==true && refreshed.matchesReceipt(row,receipt.captured))
+        "Snapshot confirmed. Refresh saved status and use New Trade to select this account."
+    }
+
     fun syncKraken(row: BrokerAccount) = run {
         val key = row.key()
         val owner = customer?.userId ?: throw Unauthorized()
@@ -3080,6 +3096,21 @@ internal fun NewTradeEntry(model: ChaseModel) {
         symbol.trim().matches(Regex("[A-Za-z0-9^._=-]{1,20}")) &&
         entryNumber != null && quantityNumber != null && (stop.isBlank() || stopNumber != null) &&
         (target.isBlank() || targetNumber != null)
+    val spotAccount=selectedAccount?.takeIf {
+        it.krakenEligible(model.customer?.userId) && model.selectedBroker==it.key() &&
+        model.customer?.isAdmin==true && model.customer?.isBanned==false &&
+        (ticket==null || (ticket.provider=="kraken" && ticket.currency=="USD" && ticket.product=="spot" &&
+            liveTicket!=null && access!=CatalogAccess.RESTRICTED &&
+            (ticket.movementAccount==null || access==CatalogAccess.ELIGIBLE)))
+    }
+    var spot by remember(spotAccount,ticket) { mutableStateOf(false) }
+    if (spot && spotAccount!=null) {
+        BackHandler { spot=false }
+        androidx.compose.runtime.key(spotAccount,ticket) {
+            KrakenSpot(model,spotAccount,symbol,ticket!=null) { spot=false }
+        }
+        return
+    }
     if (officialDraft && officialAccount != null) {
         BackHandler { officialDraft = false }
         androidx.compose.runtime.key(officialAccount.key(), ticket) {
@@ -3108,6 +3139,7 @@ internal fun NewTradeEntry(model: ChaseModel) {
                 }
             }
         }
+        if (spotAccount!=null) TextButton(onClick={spot=true}) { Text("Kraken spot · review and order results") }
         if (officialAccount != null) TextButton(onClick = { officialDraft = true }) {
             Text("Open Aqua order draft · review only")
         }

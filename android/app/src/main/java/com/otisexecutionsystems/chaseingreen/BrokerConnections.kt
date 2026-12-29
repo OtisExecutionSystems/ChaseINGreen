@@ -17,7 +17,7 @@ import org.json.JSONObject
 import java.util.UUID
 
 internal data class BrokerInventory(val records: List<String>, val onboardingOwner: String? = null,
-    val retries: Map<Int, String> = emptyMap(), val verified: Boolean = false)
+    val retries: Map<Int, String> = emptyMap(), val verified: Boolean = false, val krakenLinks: Map<Int,SpotLink> = emptyMap())
 
 internal val RoomBroker.inventoryPath get() = when (this) {
     RoomBroker.KRAKEN -> "/crypto-brokers/kraken/connections"
@@ -56,6 +56,11 @@ internal fun BrokerConnections(model: ChaseModel, room: RoomBroker) {
             TextButton(enabled = index > 0, onClick = { index-- }) { Text("‹ Prev") }
             Text("${index + 1} / ${lines.size}", color = room.accent)
             TextButton(enabled = index < lines.lastIndex, onClick = { index++ }) { Text("Next ›") }
+        }
+        if (room==RoomBroker.KRAKEN && model.customer?.isAdmin==true && model.customer?.isBanned==false) {
+            val link=status?.krakenLinks?.get(index)
+            if (link==null) Text("Unverified binding. Broker access blocked. Review this saved connection.")
+            else key(owner,link) { KrakenCheck(model,link) }
         }
         status?.retries?.get(index)?.let { id ->
             TextButton(enabled = !model.busy, onClick = {
