@@ -117,6 +117,12 @@ internal fun spotAcknowledgement(j: JSONObject): String {
     return "Kraken acknowledged ${j.getString("broker_order_id")}. Fill and protection unverified. Check order results."
 }
 internal fun spotResults(j: JSONObject, draft: SpotRequest, diagnostic: (String)->Unit = {}): String {
+    if (j.has("pages_read")) {
+        // The request reader already enforces its exact budget. A limited
+        // receipt may come from a one-, two- or three-page request.
+        val limited = j.getJSONObject("sections").opt("fills") == "PAGE_LIMIT"
+        return scopedFillSummary(j, draft, if (limited) j.getInt("pages_read") else 3)
+    }
     val c=j.getJSONObject("connection")
     require(c.opt("is_active")==true && c.opt("connection_id")==draft.connection && c.opt("ownership_type")==draft.scope && c.opt("provider")=="kraken")
     val sections=j.getJSONObject("sections")
