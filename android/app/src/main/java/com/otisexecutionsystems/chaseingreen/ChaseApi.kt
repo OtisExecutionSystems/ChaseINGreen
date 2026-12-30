@@ -299,7 +299,7 @@ internal class ChaseApi {
             }
             when (room) {
                 RoomBroker.CRYPTO_COM -> error("No Crypto.com connection inventory")
-                RoomBroker.AQUA -> "••••" + item.getString("intake_id").takeLast(6) + " · " + item.getString("state")
+                RoomBroker.AQUA -> "••••" + item.getString("intake_id").takeLast(6) + " · " + aquaConnectionStatus(item.getString("state"))
                 RoomBroker.KRAKEN -> safeAccountLabel(item.getString("connection_name")) + " · " +
                     (item.text("ownership_type") ?: "Unknown ownership") + " · " + item.getString("status")
                 RoomBroker.IBKR -> safeAccountLabel(item.getString("label")) +
@@ -320,7 +320,7 @@ internal class ChaseApi {
                 if (body.opt("retry") == true) {
                     val saved = JSONObject(request("/match-trader/readonly/intakes/$id/validate?retry=true", token, "POST"))
                     require(java.util.UUID.fromString(saved.getString("intake_id")) == id)
-                    return "Aqua verification · " + saved.getString("state")
+                    return "Aqua verification · " + aquaConnectionStatus(saved.getString("state"))
                 }
                 var receipt = JSONObject(request("/match-trader/readonly/connect", token, "POST", body.toString()))
                 require(java.util.UUID.fromString(receipt.getString("intake_id")) == id)
@@ -329,7 +329,7 @@ internal class ChaseApi {
                     receipt = JSONObject(request("/match-trader/readonly/intakes/$id/validate", token, "POST"))
                     require(java.util.UUID.fromString(receipt.getString("intake_id")) == id)
                 }
-                "Aqua verification · " + receipt.getString("state")
+                "Aqua verification · " + aquaConnectionStatus(receipt.getString("state"))
             }
             RoomBroker.KRAKEN -> {
                 val receipt = JSONObject(request(room.inventoryPath, token, "POST", body.toString()))

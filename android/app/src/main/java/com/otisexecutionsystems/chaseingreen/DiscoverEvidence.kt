@@ -258,7 +258,8 @@ private fun JSONObject.listingEvidence(now: Double): ListingEvidence? {
 internal data class MovementInstrument(
     val provider: String, val native: String, val symbol: String, val product: String,
     val currency: String, val movementAccount: String?, val movementConnection: String?,
-    val volume: Double? = null, val listingEvidence: ListingEvidence? = null
+    val volume: Double? = null, val listingEvidence: ListingEvidence? = null,
+    val exchange: String? = null
 ) {
     val identity = listOf(provider, native, product, currency).joinToString("\u001f")
 }
@@ -272,7 +273,8 @@ internal fun ScanRow.instrument() = MovementInstrument(requireNotNull(provider),
     requireNotNull(product), currency, movementAccount, movementConnection, listingEvidence = listingEvidence)
 
 internal data class MovementCatalog(val prices: List<ScanRow>, val unpriced: List<MovementInstrument> = emptyList(),
-    val supplied: Int = prices.size + unpriced.size, val historical: Int = 0, val expired: Int = 0)
+    val supplied: Int = prices.size + unpriced.size, val historical: Int = 0, val expired: Int = 0,
+    val quoteStates: Map<String, String> = emptyMap())
 
 // Only wait for a slightly leading server receipt. Never shift a venue timestamp,
 // extend a deadline or count a future observation as current.
@@ -298,6 +300,7 @@ internal fun decodeMovements(body: org.json.JSONObject, provider: String, now: I
     val unpriced = mutableListOf<MovementInstrument>()
     val seen = mutableSetOf<String>()
     val duplicates = mutableSetOf<String>()
+    val quoteStates = mutableMapOf<String, String>()
     var historical = 0
     var expired = 0
     repeat(rows.length()) { index ->
@@ -319,18 +322,25 @@ internal fun decodeMovements(body: org.json.JSONObject, provider: String, now: I
             if (provider == "coinbase" || provider == "robinhood") require(product == "spot")
             if (provider == "kraken") require(product == "spot" && currency == "USD")
             val volume = item.optString("volume").toDoubleOrNull()?.takeIf { it.isFinite() && it >= 0 }
-            val listing = MovementInstrument(provider, native, field("symbol"), product, currency, account, connection, volume, item.listingEvidence(now.seconds()))
+            val listing = MovementInstrument(provider, native, field("symbol"), product, currency, account, connection, volume, item.listingEvidence(now.seconds()),
+                exchange = (item.opt("exchange") as? String)?.takeIf {
+                    provider == "ibkr" && it in setOf("NASDAQ", "NYSE", "ARCA")
+                })
             if (!seen.add(listing.identity)) duplicates.add(listing.identity)
             // A valid listing survives a missing, malformed, future or stale quote.
             unpriced.add(listing)
             if (item.opt("delivery") == "historical") {
+                quoteStates[listing.identity] = "Historical"
                 historical++
                 return@runCatching
             }
             if (item.isNull("price")) return@runCatching
             val at = item.time(if (receiptOnly) "received" else "observed")
             val end = item.time("expires")
-            if (end <= now.seconds()) expired++
+            if (end <= now.seconds()) {
+                expired++
+                quoteStates[listing.identity] = "Stale"
+            }
             val received = if (item.isNull("received")) at else item.time("received")
             val ttl = when (provider) {
                 "kraken", "coinbase" -> 30
@@ -345,6 +355,7 @@ internal fun decodeMovements(body: org.json.JSONObject, provider: String, now: I
                 true, when {
                     provider == "aqua_perps" && item.opt("delivery") == "mark" -> "mark"
                     item.opt("delivery") == "delayed" -> "delayed"
+                    item.opt("delivery") == "live" && !receiptOnly -> "live"
                     provider == "ibkr" && item.opt("delivery") == "snapshot" -> "snapshot"
                     else -> "informational"
                 },
@@ -359,7 +370,7 @@ internal fun decodeMovements(body: org.json.JSONObject, provider: String, now: I
             unpriced.removeAt(unpriced.lastIndex)
         }
     }
-    return MovementCatalog(prices.filterNot { it.identity in duplicates }, unpriced.filterNot { it.identity in duplicates }, rows.length(), historical, expired)
+    return MovementCatalog(prices.filterNot { it.identity in duplicates }, unpriced.filterNot { it.identity in duplicates }, rows.length(), historical, expired, quoteStates)
 }
 
 internal fun MovementCatalog.availabilityIssue(source: String): String? = when {
@@ -383,8 +394,11 @@ internal fun movementProblem(error: Exception) = when (error) {
         error.failure == "auth_verification" -> "Sign-in verification temporarily unavailable."
         error.failure == "db_capacity" -> "Service busy. Waiting to retry."
         error.failure == "public_cache" -> "Market feed temporarily unavailable."
-        else -> "Feed unavailable (HTTP ${error.code}). Waiting to retry."
+        else -> "Prices are temporarily unavailable. Waiting to retry."
     }
     is java.io.IOException -> "Network unavailable. Waiting to retry."
     else -> "Cannot read the latest catalog. Waiting to retry."
 }
+
+internal fun movementCooldown(provider: String, retryMs: Long): Long =
+    maxOf(retryMs, if (provider == "match_trader" || provider == "aqua_perps") 120_000L else 30_000L)

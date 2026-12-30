@@ -221,3 +221,14 @@ internal fun AquaEvidence(model: ChaseModel, account: BrokerAccount) {
         } else Text("Current account capacity unavailable", color = Color(0xFFFF9E38))
     }
 }
+
+internal fun aquaConnectionStatus(state: String): String = when (state) {
+    "BOUND" -> "Account linked. Refresh to check current access."
+    "RECEIVED", "VALIDATING" -> "Checking your connection. Refresh saved status shortly."
+    "EXPIRED" -> "Connection request expired. Start again."
+    "DISCONNECTED" -> "Disconnected"
+    "PROVIDER_AUTH_FAILED", "PERMISSION_FAILED" -> "Check your Match-Trader key and read access."
+    "RATE_LIMITED", "PROVIDER_RATE_LIMITED" -> "Please wait before refreshing."
+    "RECOVERY_REQUIRED", "PERSISTENCE_FAILED" -> "We couldn't confirm the saved connection. Refresh saved status before retrying."
+    else -> "Connection unavailable. Try again later."
+}

@@ -53,7 +53,7 @@ class AccountEvidenceTest {
             "as_of":1000,"groups":[{"provider":"kraken","product":"spot","currency":"USD","basis":"24h",
             "up":1,"neutral":0,"down":2,"receipt_only":1,"account_eligible":0,"catalog_buy":0,"catalog_sell_owned":0,"unverified":0}]}}""")
         fun lines() = marketInputs(payload)
-        assertTrue(lines().first().contains("database access"))
+        assertTrue(lines().first().contains("temporarily unavailable"))
         assertTrue(lines().last().contains("3 observations"))
         val evidence = payload.getJSONObject("market_evidence")
         val paths = JSONObject("""{"samples":3,"bullish":1,"bearish":1,"noise":1,"continuation":1,"reversal":0,

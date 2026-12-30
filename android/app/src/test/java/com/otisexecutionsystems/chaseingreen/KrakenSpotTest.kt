@@ -20,7 +20,7 @@ class KrakenSpotTest {
         assertThrows(IllegalArgumentException::class.java){krakenBalanceReadback(balance)}
     }
     @Test fun syncFailuresUseSafeCategories() {
-        assertTrue(krakenFailure(ApiStatus(503,0,"SNAPSHOT database permission denied")).contains("SNAPSHOT"))
+        assertFalse(krakenFailure(ApiStatus(503,0,"SNAPSHOT database permission denied")).contains("database"))
         assertTrue(krakenFailure(KrakenReadbackChanged()).contains("changed"))
         assertTrue(krakenFailure(Unauthorized()).contains("Session"))
         for(e in listOf(java.io.IOException("private"),IllegalArgumentException("private"),Exception("private")))
@@ -97,9 +97,9 @@ class KrakenSpotTest {
         receipt.put("verified",false)
         assertThrows(IllegalArgumentException::class.java){checkKrakenReadback(result,now)}
         val error=JSONObject().put("stage","SNAPSHOT").put("operation","UPDATE_SNAPSHOT").put("sqlstate","42501")
-        assertEquals("SNAPSHOT · update database permission denied",krakenSyncFailure(error))
+        assertEquals("save_unconfirmed",krakenSyncFailure(error))
         error.put("operation","private").put("stage","READBACK")
-        assertEquals("READBACK database permission denied",krakenSyncFailure(error))
+        assertEquals("save_unconfirmed",krakenSyncFailure(error))
     }
     @Test fun onceOnly() {
         val review=request.review(preview(),now)

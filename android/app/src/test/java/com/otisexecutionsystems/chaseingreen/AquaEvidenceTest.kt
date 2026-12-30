@@ -5,6 +5,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AquaEvidenceTest {
+    @Test fun statusNeverEchoesServiceDiagnostics() {
+        listOf("RECOVERY_REQUIRED", "PERSISTENCE_FAILED", "private diagnostics").forEach {
+            assertFalse(aquaConnectionStatus(it).contains(it))
+        }
+    }
+
     @Test fun cooldownUsesTheActualDeadlineAndRoundsUp() {
         assertEquals(121L, aquaWaitSeconds(122001L, 2000L))
         assertEquals(1L, aquaWaitSeconds(122001L, 122000L))

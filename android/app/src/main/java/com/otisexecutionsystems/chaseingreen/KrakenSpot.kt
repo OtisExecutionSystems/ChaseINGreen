@@ -353,16 +353,10 @@ internal fun checkKrakenReadback(result:JSONObject,captured:Instant) {
     require(receipt.opt("verified")==true && krakenCapture(receipt.getString("captured_at"))==captured)
 }
 
-internal fun krakenSyncFailure(detail:JSONObject):String {
-    val stage=detail.optString("stage").takeIf { it in setOf("PERMISSIONS","NORMALIZATION","SYSTEM_STATUS",
-        "BALANCE_EX","MARKS","SNAPSHOT","COMMIT","READBACK","RESPONSE") } ?: "unknown"
-    val action=when(detail.opt("operation")) {
-        "INSERT_SNAPSHOT" -> " · insert"
-        "UPDATE_SNAPSHOT" -> " · update"
-        else -> ""
-    }
-    val reason=if(detail.opt("sqlstate")=="42501") " database permission denied" else ""
-    return stage+action+reason
+internal fun krakenSyncFailure(detail: JSONObject): String = when (detail.optString("stage")) {
+    "SNAPSHOT", "COMMIT", "READBACK", "RESPONSE" -> "save_unconfirmed"
+    "PERMISSIONS" -> "check_connection"
+    else -> "sync_unavailable"
 }
 
 /** One in-flight snapshot per signed-in owner and canonical account, including recovery. */
@@ -399,7 +393,12 @@ internal fun krakenFailure(error:Exception):String = when(error) {
     is AccessDenied -> "Account access denied."
     is KrakenRetry -> "Retry this Kraken account in ${error.seconds} seconds."
     is KrakenReadbackChanged -> "Saved connection changed. Refresh saved status."
-    is ApiStatus -> "HTTP ${error.code} Â· ${error.failure}"
+    is ApiStatus -> when {
+        error.code == 429 -> "Kraken is limiting requests. Wait before refreshing."
+        error.failure == "save_unconfirmed" -> "We couldn't confirm the saved balances. Check saved status before retrying."
+        error.failure == "check_connection" -> "Check the Kraken connection and its read access."
+        else -> "Kraken sync is temporarily unavailable. Try again later."
+    }
     is java.net.UnknownHostException -> "Service address unavailable. Check the network."
     is java.net.SocketTimeoutException -> "Request timed out. Check saved status before trying again."
     is javax.net.ssl.SSLException -> "Secure connection failed."

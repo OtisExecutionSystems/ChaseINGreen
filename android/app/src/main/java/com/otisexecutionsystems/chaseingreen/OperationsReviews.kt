@@ -280,7 +280,7 @@ internal fun marketInputs(payload: JSONObject): List<String> {
     val lines = mutableListOf<String>()
     if (!payload.isNull("ledger_unavailable")) {
         lines += if (payload.opt("ledger_unavailable") == "ACCESS_EVENT")
-            "Historical ledger unavailable · database access required" else "Historical ledger unavailable"
+            "History is temporarily unavailable. Try again later." else "Historical ledger unavailable"
     }
     val evidence = payload.optJSONObject("market_evidence")
         ?: return lines + "Market inputs unavailable"

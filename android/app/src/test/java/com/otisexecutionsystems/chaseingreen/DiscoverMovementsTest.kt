@@ -5,12 +5,35 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class DiscoverMovementsTest {
+    @Test fun cooldownRespectsProviderAndLongerRetryHeader() {
+        assertEquals(120000L, movementCooldown("match_trader", 2000L))
+        assertEquals(180000L, movementCooldown("aqua_perps", 180000L))
+        assertEquals(30000L, movementCooldown("ibkr", 0L))
+    }
+
     @Test fun publicIbkrListingIsSearchableAndCannotGrantAccountAccess() {
         assertEquals("aqua_perps", movementProviders.last())
         val body = org.json.JSONObject("""{"provider":"ibkr","execution_authority":false,"instruments":[
           {"provider":"ibkr","native":"320227571","symbol":"QQQ","product":"STK","currency":"USD",
            "listing_scope":"public","availability":"market_only","price":null,"execution_authority":false}]}""")
         val now = Instant.ofEpochSecond(100)
+        System.getenv("CIG_IBKR_FIXTURE")?.let { file ->
+            val data = org.json.JSONObject(java.io.File(file).readText())
+            val all = decodeMovements(data, "ibkr", now)
+            assertEquals(56, all.unpriced.size)
+            println("Verified 56 account-independent IBKR listings from the API fixture")
+            assertTrue(all.prices.isEmpty())
+            val raw = data.getJSONArray("instruments")
+            repeat(raw.length()) { i ->
+                val row = raw.getJSONObject(i)
+                val query = row.getString("symbol")
+                val item = tickerBands(all.unpriced,query) { tickerRank(query,it.symbol,it.native) }[0]!!.single()
+                assertEquals(row.getString("native"),item.native)
+                assertEquals(row.getString("exchange"),item.exchange)
+                assertNull(item.movementAccount)
+                assertNotNull(item.resolveTicket(now.plusSeconds(30),now,emptyList(),all.unpriced))
+            }
+        }
         val catalog = decodeMovements(body, "ibkr", now)
         assertTrue(catalog.prices.isEmpty())
         val listing = catalog.unpriced.single()

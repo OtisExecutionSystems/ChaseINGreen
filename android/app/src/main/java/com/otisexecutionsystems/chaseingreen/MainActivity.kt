@@ -208,7 +208,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
     val hasSession get() = customer != null
     val identityProvider get() = when {
         customer?.userId?.startsWith("google-oauth2|") == true -> "Google"
-        customer?.userId?.startsWith("auth0|") == true -> "Auth0 database"
+        customer?.userId?.startsWith("auth0|") == true -> "Email and password"
         customer?.userId != null -> "Other Auth0 connection"
         else -> "Unknown"
     }
@@ -669,7 +669,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         try {
             val page = api.events(token,cursor)
             ledger = if (cursor == null) page else page.copy(rows = ledger?.rows.orEmpty() + page.rows)
-        } catch (e: ApiStatus) { ledgerError = "Decision history unavailable (HTTP ${e.code})." }
+        } catch (e: ApiStatus) { ledgerError = "Decision history is temporarily unavailable. Try again later." }
         catch (_: java.io.IOException) { ledgerError = "History connection interrupted." }
     }
     fun loadLedger(cursor: String? = null) = adminAction { readLedger(it,cursor) }
@@ -1049,6 +1049,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
     val movementCache = mutableStateMapOf<String, List<ScanRow>>()
     val movementLoading = mutableStateMapOf<String, Boolean>()
     val movementIssues = mutableStateMapOf<String, String>()
+    val movementLimits = mutableStateMapOf<String, Long>()
     val movementRetry = mutableMapOf<String, Long>()
     private var movementScope = Job()
     private var spotReferences = SpotReferences()
@@ -1080,6 +1081,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         return indexes[sources.singleOrNull() ?: "All"]?.select(snapshots, sort)
             ?: sortedGroups(snapshots.flatten(), sort)
     }
+    val quoteStates = mutableStateMapOf<String, Map<String, String>>()
     val unpricedCache = mutableStateMapOf<String, Pair<Instant, List<MovementInstrument>>>()
     var movementTicket by mutableStateOf<MovementInstrument?>(null)
 
@@ -1098,6 +1100,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         if (!ChaseAccessPolicy.discovery(customer)) return
         val due = movementProviders.filter {
             (only == null || only == it) && movementLoading[it] != true &&
+                elapsed() >= (movementLimits[it] ?: 0L) &&
                 (force || (it == visibleBroker && !foregroundRead) ||
                     elapsed() >= (movementRetry[it] ?: 0L))
         }
@@ -1139,8 +1142,10 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                                 !ChaseAccessPolicy.discovery(customer)) return@providerRead
                             val now = Instant.now()
                             val rows = if (source == "robinhood") spotReferences.apply(catalog, now) else catalog.prices
+                            movementLimits.remove(source)
                             val issue = catalog.availabilityIssue(source)
                             if (issue == null) movementIssues.remove(source) else movementIssues[source] = issue
+                            quoteStates[source] = catalog.quoteStates
                             unpricedCache[source] = now.plusSeconds(30) to catalog.unpriced
                             movementCache[source] = rows
                             movementArrival = now
@@ -1165,9 +1170,13 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                                     indexes.remove("All")
                                     combinedIndexJob?.cancel()
                                     movementCache.remove(source)
+                                    quoteStates.remove(source)
                                     unpricedCache.remove(source)
                                 }
                                 val status = error as? ApiStatus
+                                if (status?.code == 429) {
+                                    movementLimits[source] = elapsed() + movementCooldown(source, status.retryMs)
+                                }
                                 movementRetry[source] = elapsed() + maxOf(status?.retryMs ?: 0L,
                                     when {
                                         status?.code in listOf(404,422) -> 120000L
@@ -1195,7 +1204,9 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
         movementScope.cancel()
         movementScope = Job()
         movementTicket = null
+        movementLimits.clear()
         movementIssues.clear()
+        quoteStates.clear()
         unpricedCache.clear()
         spotReferences = SpotReferences()
         movementArrival = Instant.EPOCH
@@ -2804,6 +2815,8 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
             val total = priced + listings.size
             val moving = priced - ordered[null].orEmpty().size
             val issues = sources.mapNotNull { source ->
+                val remaining = aquaWaitSeconds(model.movementLimits[source] ?: 0L, elapsed())
+                if (remaining > 0) return@mapNotNull "${marketSource(source)} retries in ${remaining}s"
                 val message = model.movementIssues[source] ?: return@mapNotNull null
                 if (sources.size == 1) message else marketSource(source)
             }
@@ -2855,7 +2868,9 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
                 Text(if (sources.singleOrNull() == "ibkr") "IBKR listings without a current quote" else "Price unavailable", color = Color.LightGray)
                 DiscoverStrip(unpriced, controls, { it.identity }) { listing ->
                     TextButton(enabled = listing.listingEvidence?.restricted != true, onClick = { trade(listing) }) {
-                        Text(listOfNotNull(listing.symbol, "—", marketSource(listing.provider), listing.product,
+                        Text(listOfNotNull(listing.symbol, "—", marketSource(listing.provider), listing.exchange, listing.product,
+                            model.quoteStates[listing.provider]?.get(listing.identity)
+                                ?: "Stale".takeIf { model.movementCache[listing.provider].orEmpty().any { row -> row.identity == listing.identity } },
                             listing.listingEvidence?.restriction).joinToString(" · "))
                     }
                 }
@@ -2865,7 +2880,7 @@ internal fun DiscoverOpportunities(model: ChaseModel, navigate: (ChaseDestinatio
             HomeLink("OES Scanner", "discover") { navigate(ChaseDestination.SCANNER) }
         }
         if (!loading && noPrices) item {
-            TextButton(onClick = { model.loadMovements(sources.singleOrNull(), force = true) }) { Text("Refresh") }
+            TextButton(enabled = sources.any { elapsed() >= (model.movementLimits[it] ?: 0L) }, onClick = { model.loadMovements(sources.singleOrNull(), force = true) }) { Text("Refresh") }
         }
     }
 }
@@ -2906,6 +2921,7 @@ private fun MovementTile(row: ScanRow, tint: Color, open: () -> Unit, firstDraw:
     val timing = if (row.receiptOnly && row.provider == "ibkr") {
         if (row.delivery == "delayed") "Delayed" else "Snapshot"
     } else if (row.receiptOnly) null else when (row.delivery) {
+        "live" -> "Live · $time"
         "delayed" -> "Delayed · $time"
         "informational" -> "Ref · $time"
         else -> "As of $time"
