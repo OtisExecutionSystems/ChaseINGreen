@@ -163,7 +163,9 @@ internal fun AccountDeck(rows: List<BrokerAccount>, selected: AccountKey?, model
                     Text(if (suffix != null) "••••" + suffix.takeLast(4) else "Ref · " + a.id.takeLast(6),
                         color = Color.LightGray, fontSize = 12.sp)
                 }
-                val observation = if (direct != null) "Broker read · " + direct.observed
+                val observation = if (direct != null) direct.timing.status() + " Received " + (direct.timing.receipt ?: direct.observed)
+                    else if (RoomBroker.AQUA.matches(a.broker)) (if (!active) "Historical" else if (a.stale) "Stale" else "Last saved") +
+                        " · " + (a.snapshotAt ?: a.lastSync ?: "Time unknown") + ". Balance time unverified."
                     else (if (!active) "Historical" else if (a.stale) "Stale" else "Last reported") +
                         " · " + (a.snapshotAt ?: a.lastSync ?: a.lastManualUpdate ?: "Time unknown")
                 Text(observation, color = Color.LightGray, fontSize = 11.sp)

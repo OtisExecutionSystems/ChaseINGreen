@@ -5,6 +5,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AquaEvidenceTest {
+    @Test fun balanceTimingNeverInfersProviderTimeFromSelectionOrSave() {
+        val now = Instant.now()
+        val timing = BalanceTiming(receipt = now.minusSeconds(9), selection = now, commit = now)
+        assertEquals("Balance time unverified.", timing.status())
+        val hit = timing.copy(cached = now)
+        assertTrue(hit.status().contains("Cached"))
+        assertEquals(now.minusSeconds(9), hit.receipt)
+    }
+
     @Test fun programAndOwnerUseExplicitFieldsOnly() {
         assertEquals("Competition · Personal", row.copy(fundingType="competition", ownershipType="personal").aquaProgramLabel())
         assertEquals("Instant Pro · Business", row.copy(fundingType="Instant_Pro", ownershipType="business").aquaProgramLabel())

@@ -138,10 +138,12 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
     var roomExpanded by mutableStateOf(false)
     var enterAccount: AccountKey? = null
     private var selectionEpoch = 0L
+    private var selectionTime: Instant? = null
     fun selectBroker(key: AccountKey) {
         if (resolveSelection(accountPages(brokers.orEmpty(), false), key) != null) {
             if (selectedBroker != key) {
                 selectionEpoch++
+                selectionTime = Instant.now()
                 stopPassiveRead()
             }
             selectedBroker = key
@@ -950,8 +952,8 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                     if (aquaReads[old]?.observed?.plusSeconds(120)?.isAfter(Instant.now()) != true) aquaReads.remove(old)
                 }
                 if (aquaReads.size >= 8) aquaReads.clear()
-                aquaReads[key] = read
-                aquaMessages[key] = if (explicit) "Account synchronized." else "Live read only. Use Sync to save this observation across devices."
+                aquaReads[key] = read.copy(timing = read.timing.copy(selection = selectionTime))
+                aquaMessages[key] = if (explicit) "Snapshot saved. Balance time unverified." else "Read only. Confirm the balance with your broker."
                 metric("aqua_verified", start)
                 success = true
             } catch (ex: CancellationException) { throw ex }

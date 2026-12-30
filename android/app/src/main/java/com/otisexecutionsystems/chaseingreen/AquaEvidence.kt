@@ -73,9 +73,18 @@ internal data class Limits(val at: Instant, val expiry: Instant, val reset: Inst
         (if (exempt) daily == null && reset == null else daily?.isFinite() == true && reset != null && now < reset)
 }
 
+internal data class BalanceTiming(
+    val receipt: Instant? = null, val cached: Instant? = null,
+    val savedObservation: Instant? = null, val commit: Instant? = null,
+    val selection: Instant? = null
+) {
+    fun status() = if (cached != null) "Cached balance. Provider time unknown."
+        else "Balance time unverified."
+}
+
 internal data class AquaSnapshot(val key: AccountKey, val observed: Instant, val currency: String,
     val balance: Double, val equity: Double, val positions: List<AquaItem>, val orders: List<AquaItem>,
-    val limits: Limits?, val freeMargin: Double? = null) {
+    val limits: Limits?, val freeMargin: Double? = null, val timing: BalanceTiming = BalanceTiming()) {
     fun current(row: BrokerAccount, owner: String?, now: Instant): Boolean =
         row.aquaEligible(owner) && key == row.key() && row.currency == currency &&
         observed <= now && now < observed.plusSeconds(120) &&
@@ -146,8 +155,12 @@ internal suspend fun decodeAqua(json: JSONObject, row: BrokerAccount, subject: S
     val positions = items("positions")
     require(binding.getString("account_uuid").equals(row.id, true) && binding.getString("account_id") == row.number &&
         binding.get("available") == true && binding.getInt("count") == positions.size)
+    val times = optJSONObject("balance_timing")
+    fun time(key: String) = instantOf(times?.optString(key))
     val read = AquaSnapshot(row.key(), Instant.parse(getString("observed_at")), getString("currency"),
-        getDouble("balance"), getDouble("equity"), positions, items("pending_orders"), limits(), amount("free_margin"))
+        getDouble("balance"), getDouble("equity"), positions, items("pending_orders"), limits(), amount("free_margin"),
+        BalanceTiming(time("summary_received_at"), time("cache_read_at"),
+            time("saved_observation_at"), time("commit_acknowledged_at")))
     val received = Instant.now()
     if (BuildConfig.DEBUG) android.util.Log.d("CigPerf", "aqua_observation_lead " +
         java.time.Duration.between(received, read.observed).toMillis() + "ms")
@@ -207,7 +220,12 @@ internal fun AquaEvidence(model: ChaseModel, account: BrokerAccount) {
             Text(if (seconds > 0) "Sync available in ${seconds}s" else "Sync selected account")
         }
         if (direct != null) {
-            Text("Broker read · " + dateFormat.format(direct.observed), color = accent)
+            Text(direct.timing.status(), color = accent)
+            val times = direct.timing
+            Text("Snapshot received · " + dateFormat.format(direct.observed))
+            times.receipt?.let { Text("Balance received · " + dateFormat.format(it)) }
+            times.cached?.let { Text("Cache read · " + dateFormat.format(it)) }
+            times.commit?.let { Text("Save confirmed · " + dateFormat.format(it)) }
             (account.snapshotAt ?: account.lastSync)?.let { Text("Roster observation · " + it, color = Color.LightGray) }
             Text(account.balanceLabel() + "  " + accountMoney(direct.balance, currency))
             Text("Equity  " + accountMoney(direct.equity, currency))
