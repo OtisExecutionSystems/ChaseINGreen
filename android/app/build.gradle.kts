@@ -69,6 +69,20 @@ android {
     }
 }
 
+// OES FUNCTIONAL FREEZE. No production-qualified Aqua receipt exists yet.
+// Block before compilation/signing, including direct packaging tasks. Keep
+// unit tests, lint and debug work available. No environment override.
+val frozenDistributionTasks = setOf(
+    "packageRelease", "assembleRelease", "bundleRelease", "packageReleaseBundle",
+    "signReleaseBundle", "installRelease", "publishReleaseBundle", "publishReleaseApk"
+)
+val frozenAppPath = project.path
+gradle.taskGraph.whenReady {
+    if (allTasks.any { it.project.path == frozenAppPath && it.name in frozenDistributionTasks }) {
+        throw GradleException("OES FUNCTIONAL FREEZE: Android distribution blocked pending authenticated AquaFunded parity. See android/PARITY-2026-12-12.md.")
+    }
+}
+
 tasks.matching { it.name == "bundleRelease" }.configureEach {
     doFirst {
         check(uploadSigningReady) { "Play upload signing configuration is required for release bundles" }
