@@ -2,6 +2,7 @@ param(
     [string]$SigningDirectory = (Join-Path $HOME '.chaseingreen\play-signing')
 )
 $ErrorActionPreference = 'Stop'
+throw 'OES FUNCTIONAL FREEZE: Android distribution blocked pending authenticated AquaFunded parity. See android/PARITY-2026-12-12.md.'
 $keystore = Join-Path $SigningDirectory 'chaseingreen-upload.p12'
 $passwordFile = Join-Path $SigningDirectory 'upload-password.dpapi'
 if (-not (Test-Path -LiteralPath $keystore) -or -not (Test-Path -LiteralPath $passwordFile)) {
