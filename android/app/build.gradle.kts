@@ -32,8 +32,8 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         minSdk = 26
         targetSdk = 36
-        versionCode = 39
-        versionName = "0.39.0-internal"
+        versionCode = 40
+        versionName = "0.40.0-internal"
         manifestPlaceholders["auth0Domain"] = authDomain
         manifestPlaceholders["auth0Scheme"] = applicationId!!
         mapOf("AUTH_DOMAIN" to authDomain, "AUTH_CLIENT" to authClient,
