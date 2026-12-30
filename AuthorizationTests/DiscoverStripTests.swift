@@ -3,6 +3,24 @@ import XCTest
 @testable import ChaseINGreenAuthorization
 
 final class DiscoverStripTests: XCTestCase {
+    func testCustomerListingAndProviderCooldown() throws {
+        XCTAssertEqual(DiscoverSource.providers.map(\.rawValue),
+                       ["ibkr","robinhood","crypto_com","match_trader","kraken","coinbase","aqua_perps"])
+        let sample = #"{"provider":"ibkr","candidates":[],"execution_authority":false,"instruments":[{"native":"320227571","symbol":"QQQ","currency":"USD","product":"STK","provider":"ibkr","listing_scope":"public","availability":"market_only","execution_authority":false,"price":null}]}"#
+        let snapshot = try MovementSnapshot.decodeProvider(Data(sample.utf8), source: .ibkr)
+        let item = try XCTUnwrap(snapshot.unknown.first)
+        XCTAssertNil(item.quote.accountId)
+        XCTAssertNil(item.quote.price)
+        XCTAssertEqual(item.quote.native, "320227571")
+        for direction in ["Long","Short","Both"] {
+            XCTAssertEqual(DiscoverStrip.groups([snapshot], query: "QQQ", order: .ticker, direction: direction).first?.kind, 4)
+        }
+        let error = NSError(domain: "APIService", code: 429, userInfo: ["retry_after_seconds": 164.0])
+        XCTAssertEqual(MarketReadRecoveryPolicy.cooldown(error, provider: "aqua"), 164)
+        XCTAssertNil(MarketReadRecoveryPolicy.cooldown(NSError(domain:"APIService",code:503), provider:"aqua"))
+    }
+
+
     private func feed(_ symbols: [String], source: DiscoverSource = .coinbase) throws -> MovementSnapshot {
         let rows = symbols.enumerated().map { i, symbol -> MovementSnapshot.Quote in
             let missing = symbol == "BTC"

@@ -114,7 +114,8 @@ struct AquaAPIIntake: Decodable, Identifiable {
         case "RECOVERY_REQUIRED": return "Validation was interrupted. The encrypted key is retained until its retention deadline. Validate again only when ready."
         case "EXPIRED": return "Pending retention expired. The pending encrypted key was removed."
         case "DISCONNECTED": return "This intake is disconnected. Historical evidence is preserved."
-        default: return "Validation did not complete. See the safe failure category."
+        case "PERSISTENCE_FAILED": return "We couldn’t confirm the saved connection. Refresh saved status before retrying."
+        default: return "Verification did not complete. Refresh the connection status and try again later."
         }
     }
 }

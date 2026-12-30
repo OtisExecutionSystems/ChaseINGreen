@@ -139,6 +139,13 @@ final class RetainedSnapshotStore<Value> {
 
 /// One recovery per failed chart streak; never shorten a provider cooldown.
 enum MarketReadRecoveryPolicy {
+    static func cooldown(_ error: NSError, provider: String) -> TimeInterval? {
+        guard error.domain == "APIService", error.code == 429 else { return nil }
+        let seconds = error.userInfo["retry_after_seconds"] as? TimeInterval ?? 0
+        let floor: TimeInterval = ["aqua", "match_trader", "aqua_perps"].contains(provider) ? 120 : 30
+        return max(floor, seconds.isFinite ? seconds : 0)
+    }
+
     static func permits(active: Bool, failed: Bool, attempts: Int) -> Bool {
         active && failed && attempts == 0
     }

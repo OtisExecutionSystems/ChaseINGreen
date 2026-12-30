@@ -2,6 +2,7 @@ import SwiftUI
 
 @MainActor final class DiscoverFeed: ObservableObject {
     private(set) var snapshots = [DiscoverSource: MovementSnapshot]()
+    @Published private(set) var retries = [DiscoverSource: Date]()
     @Published private(set) var failed = Set<DiscoverSource>()
     @Published private(set) var source: DiscoverSource?
     @Published var search = ""
@@ -42,8 +43,8 @@ import SwiftUI
         guard !batches.isEmpty else { return [] }
         if search.isEmpty, order == .movement, let ready = warm[source] {
             switch direction {
-            case "Long": return ready.filter { $0.kind == 0 }
-            case "Short": return ready.filter { $0.kind == 2 }
+            case "Long": return ready.filter { $0.kind == 0 || $0.kind == 4 }
+            case "Short": return ready.filter { $0.kind == 2 || $0.kind == 4 }
             default: return ready
             }
         }
@@ -61,6 +62,7 @@ import SwiftUI
     func clear() {
         clearIndexes()
         snapshots.removeAll()
+        retries.removeAll()
         failed.removeAll()
         source = nil
         search = ""
@@ -114,6 +116,13 @@ import SwiftUI
     private func poll(_ provider: DiscoverSource, _ token: String, _ generation: UInt64) async {
         let auth = AuthSessionCoordinator.shared
         while !denied && !Task.isCancelled && auth.isCurrentSession(generation) && auth.capabilityProfile?.canUseMarketDiscovery == true {
+            if let until = retries[provider] {
+                if until > Date() {
+                    do { try await Task.sleep(for: .seconds(max(0, min(120, until.timeIntervalSinceNow)))) } catch { return }
+                    continue
+                }
+                retries.removeValue(forKey: provider)
+            }
             let foreground = visible && source == provider
             #if DEBUG
             let began = ProcessInfo.processInfo.systemUptime
@@ -192,6 +201,11 @@ import SwiftUI
                 if !provider.isPublicMarket || (e.domain == "APIService" && [403,404].contains(e.code)) {
                     snapshots.removeValue(forKey: provider)
                     reindex(provider)
+                }
+                if let delay = MarketReadRecoveryPolicy.cooldown(e, provider: provider.rawValue) {
+                    retries[provider] = Date().addingTimeInterval(delay)
+                    failed.insert(provider)
+                    continue
                 }
                 failed.insert(provider)
             }
@@ -293,11 +307,24 @@ struct MarketDiscoveryView: View {
                 Picker("Direction", selection: Binding(get: { feed.direction }, set: feed.chooseDirection)) {
                     ForEach(["Long","Short","Both"], id: \.self) { Text($0).tag($0) }
                 }.pickerStyle(.segmented).labelsHidden().accessibilityIdentifier("discover-direction")
+                ForEach(DiscoverSource.providers.filter { (feed.source == nil || feed.source == $0) && feed.retries[$0] != nil }, id: \.self) { source in
+                    if let until = feed.retries[source] {
+                        TimelineView(.periodic(from: .now, by: 1)) { tick in
+                            let left = until.timeIntervalSince(tick.date)
+                            if left > 0 {
+                                Text("\(source.title) retries in \(Int(min(1e12, ceil(left))))s").font(.caption)
+                            }
+                        }
+                    }
+                }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 16) {
                         if groups.isEmpty {
                             let failed = feed.source.map(feed.failed.contains) ?? (feed.failed.count == DiscoverSource.providers.count)
-                            if batches.isEmpty && !failed { ProgressView() }
+                            if feed.source == .aqua_perps && !failed && !batches.isEmpty && feed.search.isEmpty &&
+                                batches.allSatisfy({ $0.up.isEmpty && $0.flat.isEmpty && $0.down.isEmpty && $0.unknown.isEmpty }) {
+                                Text("No Aqua Perps markets are available right now.").foregroundStyle(.secondary)
+                            } else if batches.isEmpty && !failed { ProgressView() }
                             else { Text(feed.search.isEmpty ? "Prices unavailable" : "No matching ticker").foregroundStyle(.secondary) }
                         }
                         ForEach(groups) { group in strip(group) }
@@ -474,6 +501,7 @@ private struct DiscoverTile: View {
     let clock: Date
     var body: some View {
         let q = item.quote
+        let listing = q.provider == "ibkr" ? q.exchange.flatMap { ["NASDAQ", "NYSE", "ARCA"].contains($0) ? $0 : nil } : nil
         let venue = q.accountSurface == "crypto_com_exchange" ? "Crypto.com Exchange" : (DiscoverSource(rawValue: q.provider)?.title ?? q.provider)
         VStack(alignment: .leading, spacing: 4) {
             Text(q.symbol).font(.headline)
@@ -481,13 +509,13 @@ private struct DiscoverTile: View {
                 Text(q.price.map { $0.formatted(.number.precision(.significantDigits(2...9))) + " " + q.currency } ?? "—")
                     .foregroundStyle(.yellow)
                 if let n = q.changePct, q.price != nil,
-                   q.provider != "ibkr" || (q.expires ?? 0) > max(Date(), clock).timeIntervalSince1970 {
+                   q.delivery != "historical", (q.expires ?? 0) > max(Date(), clock).timeIntervalSince1970 {
                     Text((n > 0 ? "+" : "") + n.formatted(.number.precision(.significantDigits(1...4))) + "%")
                         .foregroundStyle(tint).bold()
                 }
             }.monospacedDigit()
             HStack(spacing: 4) {
-                Text(venue + " · " + q.product + " · " + q.listingLabel(at: max(Date(), clock).timeIntervalSince1970)).lineLimit(1).minimumScaleFactor(0.72)
+                Text([venue, listing, q.product, q.listingLabel(at: max(Date(), clock).timeIntervalSince1970)].compactMap { $0 }.joined(separator: " · ")).lineLimit(1).minimumScaleFactor(0.72)
                 if q.price != nil, let note = item.freshness(max(Date(), clock)) {
                     if note == "Time unknown" {
                         Image(systemName: "clock.badge.questionmark").accessibilityLabel("Trade time unknown")

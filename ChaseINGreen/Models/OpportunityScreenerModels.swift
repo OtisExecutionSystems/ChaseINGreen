@@ -632,7 +632,7 @@ struct DiscoverAccountRead: Decodable {
 
 enum DiscoverSource: String, CaseIterable, Sendable {
     case kraken, coinbase, crypto_com, ibkr, robinhood, match_trader, aqua_perps, yahoo
-    static let providers: [Self] = [.ibkr, .robinhood, .crypto_com, .match_trader, .aqua_perps, .kraken, .coinbase]
+    static let providers: [Self] = [.ibkr, .robinhood, .crypto_com, .match_trader, .kraken, .coinbase, .aqua_perps]
     var isPublicMarket: Bool { self == .kraken || self == .coinbase || self == .crypto_com }
     var title: String {
         switch self {
@@ -657,7 +657,7 @@ struct MovementSnapshot: Sendable {
         var delivery, basis: String?
         var volume, received, volumeReceived: Double?
         var volumeUnit, volumeWindow: String?
-        var availability, base, accountSurface: String?
+        var availability, base, accountSurface, exchange: String?
         var catalogSides: [String]?
         #if DEBUG && os(macOS)
         var eligibilityReason: String?
@@ -683,7 +683,7 @@ struct MovementSnapshot: Sendable {
 
         enum CodingKeys: String, CodingKey {
             case native, symbol, currency, product, provider, price, observed, expires, delivery, basis, volume, received
-            case availability, base
+            case availability, base, exchange
             case catalogSides = "catalog_sides"
             case accountSurface = "account_surface"
             #if DEBUG && os(macOS)
@@ -766,6 +766,7 @@ struct MovementSnapshot: Sendable {
             guard let time = quote.observed else { return "Time unknown" }
             guard time <= now.timeIntervalSince1970 else { return "Time unknown" }
             switch quote.delivery {
+            case "live": return "Live"
             case "midpoint": return "Mid"
             case "delayed": return "Delayed"
             case "snapshot": return "Snapshot"
@@ -826,8 +827,9 @@ struct DiscoverStrip: Identifiable, Sendable {
         var buckets = Array(repeating: [MovementSnapshot.Item](), count: key.isEmpty ? 5 : 15)
         for batch in snapshots {
             for (index, rows) in [batch.up, batch.flat, batch.down, batch.unknown].enumerated() {
-                if (index != 3 || key.isEmpty) && (direction == "Long" && index != 0 || direction == "Short" && index != 2) { continue }
+                if index != 3 && (direction == "Long" && index != 0 || direction == "Short" && index != 2) { continue }
                 for row in rows {
+                    if index == 3 && key.isEmpty && direction != "Both" && row.quote.price != nil { continue }
                     guard let rank = row.rank(key) else { continue }
                     buckets[rank * 5 + (row.quote.price == nil ? 4 : index)].append(row)
                 }

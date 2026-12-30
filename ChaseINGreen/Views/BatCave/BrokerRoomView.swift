@@ -349,15 +349,23 @@ struct BrokerRoomView: View {
             accountDetails(account)
             if eligible(account, provider: item.rawValue),
                account.brokerConnectionId != nil {
-                Button {
-                    Task { await syncAccount(account, provider: item.rawValue) }
-                } label: {
-                    Label(syncingAccountID == account.id ? "Reading account…" : (item == .aqua ? "Sync this Aqua account" : item == .ibkr ? "Refresh uploaded IBKR account" : "Sync this \(item.title) account"),
-                          systemImage: "arrow.clockwise")
+                let scope = "\(account.brokerConnectionId ?? ""):\(account.id)"
+                let limit = AppRefreshCoordinator.shared.providerDeadline(item.rawValue, connectionID: scope, accessToken: accessToken)
+                TimelineView(.animation(minimumInterval: 1, paused: (limit ?? .distantPast) <= Date())) { tick in
+                    let remaining = limit?.timeIntervalSince(tick.date) ?? 0
+                    if remaining > 0 {
+                        Text("Refresh available in \(Int(min(1e12, ceil(remaining))))s").font(.caption)
+                    }
+                    Button {
+                        Task { await syncAccount(account, provider: item.rawValue) }
+                    } label: {
+                        Label(syncingAccountID == account.id ? "Reading account…" : (item == .aqua ? "Sync this Aqua account" : item == .ibkr ? "Refresh uploaded IBKR account" : "Sync this \(item.title) account"),
+                              systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(syncingAccountID != nil || remaining > 0)
+                    .accessibilityIdentifier("broker-account-provider-sync")
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(syncingAccountID != nil)
-                .accessibilityIdentifier("broker-account-provider-sync")
                 Text(item == .ibkr ? "Reads the latest uploaded account evidence; does not restart or contact your Gateway." : "Read this account from its provider. Retained values keep their source timestamps; no trades are submitted.")
                     .font(.caption).foregroundStyle(.secondary)
                 if let message = syncMessages[account.id] { Text(message).font(.caption) }
@@ -780,8 +788,18 @@ struct BrokerRoomView: View {
             success = true
             syncMessages[account.id] = provider == "ibkr" ? "Latest uploaded evidence retrieved. Check its source timestamp." : "Account synchronized. Check the source timestamp; this is not a streaming quote."
         } catch {
-            guard !Task.isCancelled, session.isCurrentSession(generation), selectedAccounts[provider] == account.id else { return }
-            syncMessages[account.id] = "Account refresh unavailable. " + ((error as NSError).domain == "APIService" ? error.localizedDescription : "Connection interrupted; retained data preserved.")
+            guard session.isCurrentSession(generation) else { return }
+            let retry = MarketReadRecoveryPolicy.cooldown(error as NSError, provider: provider)
+            if let retry {
+                coordinator.holdProvider(provider, connectionID: scopeKey, accessToken: accessToken, for: retry)
+            }
+            guard !Task.isCancelled, selectedAccounts[provider] == account.id else { return }
+            if retry != nil {
+                if provider == "aqua" { aquaReads.removeValue(forKey: account.id) }
+                syncMessages[account.id] = "Refresh was rate limited. Saved data may be out of date."
+            } else {
+                syncMessages[account.id] = "Account refresh unavailable. Check the connection and try again later."
+            }
         }
     }
 

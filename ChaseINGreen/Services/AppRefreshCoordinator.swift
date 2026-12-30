@@ -61,6 +61,7 @@ final class AppRefreshCoordinator {
         task: Task<PortfolioMarkToMarketResponse, Error>
     )?
     private var providerRefreshCompletedAt: [String: Date] = [:]
+    private var providerRetryUntil: [String: Date] = [:]
     private var providerRefreshFailedAt: [String: Date] = [:]
     private var providerRefreshInFlight = Set<String>()
     private var krakenInstrumentCache: (
@@ -492,6 +493,16 @@ final class AppRefreshCoordinator {
         }
     }
 
+    func holdProvider(_ provider: String, connectionID: String, accessToken: String, for delay: TimeInterval) {
+        let key = providerRefreshKey(provider: provider, connectionID: connectionID, accessToken: accessToken)
+        providerRetryUntil = providerRetryUntil.filter { $0.value > Date() }
+        providerRetryUntil[key] = max(providerRetryUntil[key] ?? .distantPast, Date().addingTimeInterval(delay))
+    }
+
+    func providerDeadline(_ provider: String, connectionID: String, accessToken: String) -> Date? {
+        providerRetryUntil[providerRefreshKey(provider: provider, connectionID: connectionID, accessToken: accessToken)]
+    }
+
     func providerRefreshStatus(provider: String, connectionID: String, accessToken: String,
                                maximumAge: TimeInterval = 90, failureCooldown: TimeInterval = 120) -> String {
         let key = providerRefreshKey(provider: provider, connectionID: connectionID, accessToken: accessToken)
@@ -521,6 +532,7 @@ final class AppRefreshCoordinator {
             connectionID: connectionID,
             accessToken: accessToken
         )
+        if let until = providerRetryUntil[key], until > Date() { return false }
         let decision = ProviderRefreshPolicy.decision(
             provider: provider,
             scope: scope,
@@ -696,6 +708,7 @@ final class AppRefreshCoordinator {
         portfolioMarksCache = nil
         aquaPositionSyncTasks.removeAll()
         providerRefreshCompletedAt.removeAll()
+        providerRetryUntil.removeAll()
         providerRefreshFailedAt.removeAll()
         providerRefreshInFlight.removeAll()
         leaveRuntime()

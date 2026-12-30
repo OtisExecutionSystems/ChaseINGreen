@@ -195,7 +195,6 @@ struct AquaAPIIntakeView: View {
                     }
                     Text("Connecting verifies account access. Manual actions require verified broker permissions and your exact order confirmation.").font(.caption)
                     }
-                    if let failure = row.failure { Text(failure).foregroundStyle(.orange) }
                     if row.credential_retained, let deadline = row.pending_until { Text("Pending key retention deadline: \(readable(deadline))").font(.caption) }
                     Text("Updated: \(readable(row.updated_at))").font(.caption)
                     Text("Read-only onboarding status · not the manual execution gate")
