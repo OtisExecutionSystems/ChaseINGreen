@@ -37,6 +37,23 @@ internal fun robinFailure(detail: String): String = when (detail) {
     else -> "Robinhood refresh unavailable. Check saved connection status before retrying."
 }
 
+internal fun aquaReadFailure(status: Int, source: String?, body: String): String {
+    val detail = runCatching { JSONObject(body).optJSONObject("detail") }.getOrNull()
+    val category = detail?.optString("failure_category")
+    return when {
+        status == 503 && category in setOf("ADMISSION_STORAGE_UNAVAILABLE", "ADMISSION_LOCK_CONTENDED") ->
+            "Account verification is temporarily unavailable."
+        status == 503 && detail?.optString("status") == "UNAVAILABLE" ->
+            "The service could not complete this account update."
+        status == 429 && (source == "provider" || category == "PROVIDER_HTTP_429") ->
+            "Aqua is limiting refreshes for this account."
+        status == 429 && source in setOf("admission","queue") ->
+            "Refresh capacity is busy. Wait for the countdown."
+        status == 429 -> "Account refresh paused. Wait for the countdown."
+        else -> "The account update could not be confirmed."
+    }
+}
+
 internal fun movementFailure(body: String): String = when (
     runCatching { JSONObject(body).optString("detail") }.getOrNull()
 ) {
@@ -157,6 +174,20 @@ internal class ChaseApi {
                     }.getOrNull() else if (path=="/crypto-brokers/kraken/sync" && status in setOf(502,503)) runCatching {
                         val detail=JSONObject(connection.errorStream.bufferedReader().use { it.readText() }).getJSONObject("detail")
                         krakenSyncFailure(detail)
+                    }.getOrNull() else if (status in setOf(429,503) &&
+                        (path == aquaPath(true) || path == aquaPath(false))) runCatching {
+                        val bytes = ByteArray(2048)
+                        val size = connection.errorStream?.use { stream ->
+                            var n = 0
+                            while (n < bytes.size) {
+                                val count = stream.read(bytes,n,bytes.size-n)
+                                if (count <= 0) break
+                                n += count
+                            }
+                            n
+                        } ?: 0
+                        aquaReadFailure(status, connection.getHeaderField("X-Aqua-Limit"),
+                            if (size in 1 until bytes.size) String(bytes,0,size) else "")
                     }.getOrNull() else if (status == 503 &&
                         path.startsWith("$DISCOVER_MARKET/movements?")) runCatching {
                         connection.errorStream?.use { stream ->

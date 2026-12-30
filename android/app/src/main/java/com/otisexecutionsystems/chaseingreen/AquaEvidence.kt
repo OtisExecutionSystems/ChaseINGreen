@@ -6,6 +6,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -17,6 +18,33 @@ internal fun instantOf(value: String?) = value?.let { runCatching { Instant.pars
 internal fun validId(value: String?) = value != null && runCatching {
     UUID.fromString(value).toString().equals(value, true)
 }.getOrDefault(false)
+
+// Display only. Never infer a program or trading rules from balances or login suffixes.
+internal fun BrokerAccount.aquaProgramLabel(): String {
+    val fields = listOfNotNull(fundingType, accountType).map {
+        it.trim().lowercase().replace('_', ' ').replace('-', ' ')
+    }
+    val programs = fields.mapNotNull {
+        when (it) {
+            "competition", "contest" -> "Competition"
+            "instant pro" -> "Instant Pro"
+            "evaluation", "challenge" -> "Evaluation"
+            "instant" -> "Instant"
+            "funded" -> "Funded"
+            else -> null
+        }
+    }.distinct()
+    val program = programs.singleOrNull() ?: "Program unverified"
+    val ownership = when (ownershipType?.lowercase()) {
+        "business" -> "Business"
+        "personal" -> "Personal"
+        else -> "Ownership unverified"
+    }
+    return "$program · $ownership"
+}
+
+internal fun aquaRefreshWait(retryMs: Long, status: Int?): Long =
+    if (status == 429 && retryMs > 0L) retryMs else maxOf(120_000L, retryMs)
 
 internal fun BrokerAccount.aquaEligible(subject: String?) =
     !subject.isNullOrBlank() && owner == subject && RoomBroker.AQUA.matches(broker) &&
@@ -168,6 +196,7 @@ internal fun AquaEvidence(model: ChaseModel, account: BrokerAccount) {
     val currency = account.currency
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(roomAccountLabel(account), color = accent)
+        Text(account.aquaProgramLabel(), color = Color.LightGray, fontSize = 12.sp)
         if (model.customer?.isAdmin == true && account.aquaEligible(model.customer?.userId)) {
             key(account.key(), model.customer?.userId) { BrokerManagement(model,account) }
         }

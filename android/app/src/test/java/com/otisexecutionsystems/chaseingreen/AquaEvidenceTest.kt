@@ -5,6 +5,24 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AquaEvidenceTest {
+    @Test fun programAndOwnerUseExplicitFieldsOnly() {
+        assertEquals("Competition · Personal", row.copy(fundingType="competition", ownershipType="personal").aquaProgramLabel())
+        assertEquals("Instant Pro · Business", row.copy(fundingType="Instant_Pro", ownershipType="business").aquaProgramLabel())
+        assertTrue(row.copy(accountType="evaluation").aquaProgramLabel().startsWith("Evaluation"))
+        assertTrue(row.copy(accountType="evaluation", fundingType="competition").aquaProgramLabel().startsWith("Program unverified"))
+        assertTrue(row.copy(name="Competition",balance=100000.0).aquaProgramLabel().startsWith("Program unverified"))
+    }
+    @Test fun onlyAllowlistedAquaFailuresReachTheCustomer() {
+        val body = """{"detail":{"status":"UNAVAILABLE","failure_category":"ADMISSION_STORAGE_UNAVAILABLE","message":"private diagnostic"}}"""
+        assertEquals("Account verification is temporarily unavailable.", aquaReadFailure(503,null,body))
+        assertFalse(aquaReadFailure(503,null,"private diagnostic").contains("private"))
+        assertTrue(aquaReadFailure(429,"provider","").startsWith("Aqua"))
+        assertFalse(aquaReadFailure(429,"admission","").startsWith("Aqua"))
+        assertEquals(87000L, aquaRefreshWait(87000,429))
+        assertEquals(192000L, aquaRefreshWait(192000,429))
+        assertEquals(120000L, aquaRefreshWait(0,429))
+    }
+
     @Test fun statusNeverEchoesServiceDiagnostics() {
         listOf("RECOVERY_REQUIRED", "PERSISTENCE_FAILED", "private diagnostics").forEach {
             assertFalse(aquaConnectionStatus(it).contains(it))

@@ -919,6 +919,7 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
             val start = elapsed()
             var success = false
             var retryMs = 0L
+            var readStatus: Int? = null
             try {
                 val token = credentials?.awaitCredentials()?.accessToken ?: throw Unauthorized()
                 if (!stillSelected() || resolveSelection(brokers.orEmpty(), key)?.aquaEligible(owner) != true) return@launch
@@ -957,11 +958,12 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
             catch (ex: Exception) {
                 if (!stillSelected()) return@launch
                 if (ex is ApiStatus) {
+                    readStatus = ex.code
                     retryMs = ex.retryMs
                     if (ex.code == 409 || ex.code == 429) {
                         aquaReads.remove(key)
                         if (catalog?.key == key) catalog = null
-                        if (ex.code == 429) brokerRetry[key] = elapsed() + maxOf(120_000L, retryMs)
+                        if (ex.code == 429) brokerRetry[key] = elapsed() + aquaRefreshWait(retryMs, readStatus)
                         if (ex.code == 409) {
                             recheckBinding.add(key)
                             accountsAt = 0
@@ -979,13 +981,15 @@ internal class ChaseModel(application: Application) : AndroidViewModel(applicati
                 }
                 aquaMessages[key] = when {
                     ex is ApiStatus && ex.code == 409 -> "Account binding or refresh conflict. Check account status."
-                    ex is ApiStatus && ex.code == 429 -> "Aqua refresh was rate limited. Saved data may be out of date."
+                    ex is ApiStatus && ex.code in setOf(429,503) && ex.failure != "unclassified" ->
+                        (if (explicit) "Sync unconfirmed. " else "") + ex.failure
+                    ex is ApiStatus && ex.code == 429 -> "Refresh paused. Saved data may be out of date."
                     explicit -> "Synchronization unconfirmed · " + reason
                     else -> "Broker read failed · " + reason
                 }
             } finally {
                 if (customer?.userId == owner && reading == key && roomJob == coroutineContext[Job]) {
-                    val next = elapsed() + maxOf(retryMs, if (success) 90_000L else 120_000L)
+                    val next = elapsed() + (if (success) 90_000L else aquaRefreshWait(retryMs, readStatus))
                     retryAt[key] = next
                     if (explicit || !success) syncRetryAt[key] = next
                     if (!stillSelected()) aquaMessages.remove(key)
